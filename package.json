@@ -1,0 +1,31 @@
+{
+  "name": "shipswift-site",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.9.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "start": "pnpm --filter @shipswift/web start",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:integration": "pnpm --filter @shipswift/web test:integration",
+    "test:e2e": "pnpm --filter @shipswift/web test:e2e",
+    "api:lint": "pnpm --filter @shipswift/web api:lint",
+    "db:generate": "pnpm --filter @shipswift/web db:generate",
+    "db:migrate": "pnpm --filter @shipswift/web db:migrate",
+    "db:deploy": "pnpm --filter @shipswift/web db:deploy",
+    "db:seed": "pnpm --filter @shipswift/web db:seed",
+    "worker:dev": "pnpm --filter @shipswift/web worker:dev",
+    "worker:build": "pnpm --filter @shipswift/web worker:build",
+    "worker:start": "pnpm --filter @shipswift/web worker:start",
+    "mobile:start": "pnpm --filter @shipswift/mobile start"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.14"
+  }
+}
