@@ -24,24 +24,24 @@ paths:
       description: Returns process liveness status without external dependency calls.
       security: []
       responses:
-        '200':
+        "200":
           description: Service is alive
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HealthResponse'
-        '429':
+                $ref: "#/components/schemas/HealthResponse"
+        "429":
           description: Too many requests
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
           description: Unexpected internal error
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: "#/components/schemas/ErrorResponse"
   /ready:
     get:
       tags:
@@ -51,24 +51,24 @@ paths:
       description: Verifies PostgreSQL connectivity and worker queue readiness.
       security: []
       responses:
-        '200':
+        "200":
           description: Service and dependencies are ready
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ReadinessResponse'
-        '429':
+                $ref: "#/components/schemas/ReadinessResponse"
+        "429":
           description: Too many requests
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '503':
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
           description: One or more required dependencies are unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   schemas:
     HealthResponse:

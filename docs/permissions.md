@@ -4,14 +4,14 @@ Updated for R0 foundation. Every `/api/v1/*` endpoint resolves the server sessio
 
 ## Roles
 
-| Role | Scope | 2FA Requirement | Primary Surface |
-|---|---|---|---|
-| `guest` | Unauthenticated public forms & reference-based tracking lookup | None | Web public routes, Expo guest tracking |
-| `customer_member` | Assigned company read/create within permitted workflows | Opt-in TOTP | Web `/client/*`, Expo |
-| `customer_admin` | Company settings, team membership/invitations, billing profile, all customer actions | Opt-in TOTP | Web `/client/*`, Expo |
-| `operations` | Assigned customer directory, quote pricing, booking confirmation, pickups, shipments, intake inspection | Mandatory TOTP (including social sign-in) | Web `/admin/*` |
-| `finance` | Invoices, settlements, refunds, claim financial approvals, margin reconciliation | Mandatory TOTP (including social sign-in) | Web `/admin/*` |
-| `config_admin` | Carriers, rate rules, service areas, notification templates, integration health | Mandatory TOTP (including social sign-in) | Web `/admin/*` |
+| Role              | Scope                                                                                                   | 2FA Requirement                           | Primary Surface                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------- |
+| `guest`           | Unauthenticated public forms & reference-based tracking lookup                                          | None                                      | Web public routes, Expo guest tracking |
+| `customer_member` | Assigned company read/create within permitted workflows                                                 | Opt-in TOTP                               | Web `/client/*`, Expo                  |
+| `customer_admin`  | Company settings, team membership/invitations, billing profile, all customer actions                    | Opt-in TOTP                               | Web `/client/*`, Expo                  |
+| `operations`      | Assigned customer directory, quote pricing, booking confirmation, pickups, shipments, intake inspection | Mandatory TOTP (including social sign-in) | Web `/admin/*`                         |
+| `finance`         | Invoices, settlements, refunds, claim financial approvals, margin reconciliation                        | Mandatory TOTP (including social sign-in) | Web `/admin/*`                         |
+| `config_admin`    | Carriers, rate rules, service areas, notification templates, integration health                         | Mandatory TOTP (including social sign-in) | Web `/admin/*`                         |
 
 ## Cross-Cutting Rules
 
