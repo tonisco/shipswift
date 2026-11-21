@@ -12,6 +12,8 @@
     "start": "pnpm --filter @shipswift/web start",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "turbo run test",
     "test:integration": "pnpm --filter @shipswift/web test:integration",
     "test:e2e": "pnpm --filter @shipswift/web test:e2e",
@@ -26,6 +28,7 @@
     "mobile:start": "pnpm --filter @shipswift/mobile start"
   },
   "devDependencies": {
+    "prettier": "^3.10.2",
     "turbo": "^2.11.14"
   }
 }
