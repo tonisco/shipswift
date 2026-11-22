@@ -1,6 +1,7 @@
 import "server-only"
 
 import { getServerEnv } from "@/server/config/env"
+import { checkDatabaseConnection } from "@/server/infrastructure/db"
 import { logError } from "@/server/infrastructure/logger"
 import { getHello } from "@/server/modules/hello/application/get-hello"
 import type { Greeting } from "@/server/modules/hello/domain/greeting"
@@ -8,6 +9,12 @@ import { systemGreetingClock } from "@/server/modules/hello/infrastructure/syste
 
 export interface HealthStatus {
   readonly status: "ok"
+  readonly timestamp: string
+}
+
+export interface ReadinessStatus {
+  readonly ready: boolean
+  readonly database: "connected" | "disconnected"
   readonly timestamp: string
 }
 
@@ -25,6 +32,19 @@ export function getHealthStatus(): HealthStatus {
   getServerEnv()
   return {
     status: "ok",
+    timestamp: systemGreetingClock.nowIso(),
+  }
+}
+
+/**
+ * Verifies PostgreSQL connectivity for readiness probes.
+ */
+export async function getReadinessStatus(): Promise<ReadinessStatus> {
+  getServerEnv()
+  const connected = await checkDatabaseConnection()
+  return {
+    ready: connected,
+    database: connected ? "connected" : "disconnected",
     timestamp: systemGreetingClock.nowIso(),
   }
 }

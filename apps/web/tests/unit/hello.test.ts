@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest"
 
 import { healthResponseSchema } from "@/contracts/system"
 import { getHello } from "@/server/modules/hello/application/get-hello"
-import type { GreetingClock } from "@/server/modules/hello/application/ports/greeting-clock"
 import { createGreeting } from "@/server/modules/hello/domain/greeting"
+
+import { createFakeGreetingClock } from "../helpers/fake-clock"
 
 describe("hello domain and use case", () => {
   it("defaults greeting target to ShipSwift when omitted or blank", () => {
@@ -15,9 +16,7 @@ describe("hello domain and use case", () => {
   })
 
   it("uses injected GreetingClock port in getHello use case", () => {
-    const fakeClock: GreetingClock = {
-      nowIso: () => "2026-12-07T12:00:00.000Z",
-    }
+    const fakeClock = createFakeGreetingClock("2026-12-07T12:00:00.000Z")
 
     expect(getHello(fakeClock, " Pilot ")).toEqual({
       message: "Hello, Pilot!",

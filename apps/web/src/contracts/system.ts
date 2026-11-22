@@ -9,6 +9,14 @@ export const healthResponseSchema = z.object({
   data: healthStatusSchema,
 })
 
+export const readinessResponseSchema = z.object({
+  data: z.object({
+    status: z.literal("ready"),
+    database: z.literal("connected"),
+    timestamp: z.string().datetime(),
+  }),
+})
+
 export const helloResponseSchema = z.object({
   data: z.object({
     message: z.string().min(1),
@@ -26,5 +34,6 @@ export const errorResponseSchema = z.object({
 })
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>
+export type ReadinessResponse = z.infer<typeof readinessResponseSchema>
 export type HelloResponse = z.infer<typeof helloResponseSchema>
 export type ErrorResponse = z.infer<typeof errorResponseSchema>
