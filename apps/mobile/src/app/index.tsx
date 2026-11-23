@@ -1,11 +1,14 @@
 import { useState } from "react"
-import { Pressable, ScrollView, StyleSheet, Text } from "react-native"
+import { ScrollView, StyleSheet } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
 import { HintRow } from "@/components/hint-row"
 import { ThemedText } from "@/components/themed-text"
 import { ThemedView } from "@/components/themed-view"
-import { BottomTabInset, MaxContentWidth, Spacing } from "@/constants/theme"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { BottomTabInset, BrandPalette, MaxContentWidth, Spacing } from "@/constants/theme"
 import { API_BASE_URL, getApiHealth } from "@/lib/api"
 import { getAuthSessionPlaceholder } from "@/lib/auth-client"
 
@@ -48,10 +51,8 @@ export default function HomeScreen() {
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
         >
-          <ThemedView style={styles.heroCard}>
-            <ThemedText type="smallBold" style={styles.badgeText}>
-              R0 MOBILE SCAFFOLD
-            </ThemedText>
+          <Card variant="navy" style={styles.heroCard}>
+            <Badge label="R0 Mobile Scaffold" />
             <ThemedText type="title" style={styles.heroTitle}>
               ShipSwift Mobile
             </ThemedText>
@@ -59,9 +60,9 @@ export default function HomeScreen() {
               Business shipping workspace companion for quotes, shipment milestones, and account
               security.
             </ThemedText>
-          </ThemedView>
+          </Card>
 
-          <ThemedView type="backgroundElement" style={styles.panel}>
+          <Card style={styles.infoCard}>
             <HintRow
               title="API Base URL"
               hint={<ThemedText type="code">{API_BASE_URL}</ThemedText>}
@@ -71,18 +72,16 @@ export default function HomeScreen() {
               hint={<ThemedText type="small">{authPlaceholder.provider}</ThemedText>}
             />
             <HintRow title="Health" hint={<ThemedText type="small">{healthLabel}</ThemedText>} />
-          </ThemedView>
+          </Card>
 
-          <Pressable
-            accessibilityRole="button"
+          <Button
+            label={healthState.kind === "loading" ? "Checking API Health..." : "Check API Health"}
+            disabled={healthState.kind === "loading"}
             accessibilityLabel="Check ShipSwift API health"
             onPress={() => {
               void handleCheckHealth()
             }}
-            style={({ pressed }) => [styles.primaryButton, pressed && styles.buttonPressed]}
-          >
-            <Text style={styles.primaryButtonText}>Check API Health</Text>
-          </Pressable>
+          />
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
@@ -106,39 +105,15 @@ const styles = StyleSheet.create({
     gap: Spacing.three,
   },
   heroCard: {
-    backgroundColor: "#102b40",
-    borderRadius: 12,
     padding: Spacing.four,
-    gap: Spacing.two,
-  },
-  badgeText: {
-    color: "#ff6b35",
-    letterSpacing: 1,
   },
   heroTitle: {
-    color: "#ffffff",
+    color: BrandPalette.white,
   },
   heroSubtitle: {
-    color: "#e4e9ed",
+    color: BrandPalette.line,
   },
-  panel: {
+  infoCard: {
     gap: Spacing.three,
-    padding: Spacing.three,
-    borderRadius: 12,
-  },
-  primaryButton: {
-    backgroundColor: "#ff6b35",
-    borderRadius: 6,
-    paddingVertical: 14,
-    paddingHorizontal: Spacing.four,
-    alignItems: "center",
-  },
-  buttonPressed: {
-    opacity: 0.85,
-  },
-  primaryButtonText: {
-    color: "#0b2132",
-    fontWeight: "700",
-    fontSize: 15,
   },
 })

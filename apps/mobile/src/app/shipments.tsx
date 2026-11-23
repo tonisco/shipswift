@@ -3,6 +3,8 @@ import { SafeAreaView } from "react-native-safe-area-context"
 
 import { ThemedText } from "@/components/themed-text"
 import { ThemedView } from "@/components/themed-view"
+import { Badge } from "@/components/ui/badge"
+import { Card } from "@/components/ui/card"
 import { BottomTabInset, MaxContentWidth, Spacing } from "@/constants/theme"
 
 interface DummyShipment {
@@ -11,6 +13,7 @@ interface DummyShipment {
   readonly lane: string
   readonly mode: string
   readonly status: string
+  readonly tone: "accent" | "neutral"
 }
 
 const DUMMY_SHIPMENTS: readonly DummyShipment[] = [
@@ -19,21 +22,24 @@ const DUMMY_SHIPMENTS: readonly DummyShipment[] = [
     reference: "SSW-2026-0101",
     lane: "Lagos -> Rotterdam",
     mode: "Ocean Freight",
-    status: "In Transit (Dummy)",
+    status: "In Transit",
+    tone: "accent",
   },
   {
     id: "2",
     reference: "SSW-2026-0102",
     lane: "Accra -> Hamburg",
     mode: "Air Freight",
-    status: "Awaiting Intake (Dummy)",
+    status: "Awaiting Intake",
+    tone: "accent",
   },
   {
     id: "3",
     reference: "SSW-2026-0103",
     lane: "Abidjan -> Antwerp",
     mode: "Ocean Freight",
-    status: "Delivered (Dummy)",
+    status: "Delivered",
+    tone: "neutral",
   },
 ]
 
@@ -54,18 +60,16 @@ export default function ShipmentsScreen() {
             </View>
           }
           renderItem={({ item }) => (
-            <ThemedView type="backgroundElement" style={styles.card}>
+            <Card>
               <View style={styles.cardRow}>
                 <ThemedText type="smallBold">{item.reference}</ThemedText>
-                <ThemedText type="small" style={styles.statusText}>
-                  {item.status}
-                </ThemedText>
+                <Badge label={item.status} variant={item.tone} />
               </View>
               <ThemedText type="default">{item.lane}</ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
                 {item.mode}
               </ThemedText>
-            </ThemedView>
+            </Card>
           )}
         />
       </SafeAreaView>
@@ -93,18 +97,9 @@ const styles = StyleSheet.create({
     gap: Spacing.one,
     marginBottom: Spacing.one,
   },
-  card: {
-    padding: Spacing.three,
-    borderRadius: 12,
-    gap: Spacing.one,
-  },
   cardRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-  },
-  statusText: {
-    color: "#ff6b35",
-    fontWeight: "600",
   },
 })
