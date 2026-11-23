@@ -1,5 +1,3 @@
-import "server-only"
-
 export interface LogContext {
   readonly operation?: string
   readonly requestId?: string
