@@ -117,6 +117,30 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  // DDD Boundary: Jobs orchestration depends only on job ports (no queue/DB SDKs or concrete adapters)
+  {
+    files: ["src/server/jobs/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...restrictedSdks,
+            {
+              group: [
+                "../infrastructure/*",
+                "@/server/infrastructure/*",
+                "@/server/modules/*/infrastructure/*",
+                "@/server/composition/*",
+              ],
+              message:
+                "Job orchestrators depend on job ports, not concrete pg/pg-boss/infrastructure adapters.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   // Presentation & API routes should call use cases/composition, never provider/DB SDKs directly
   {
     files: ["src/app/**/*.{ts,tsx}", "src/components/**/*.{ts,tsx}"],
@@ -160,7 +184,14 @@ const eslintConfig = defineConfig([
     files: ["tests/e2e/**/*.{ts,tsx}"],
   },
   eslintConfigPrettier,
-  globalIgnores([".next/**", "out/**", "build/**", "dist-worker/**", "next-env.d.ts"]),
+  globalIgnores([
+    ".next/**",
+    "out/**",
+    "build/**",
+    "dist-worker/**",
+    "src/generated/**",
+    "next-env.d.ts",
+  ]),
 ])
 
 export default eslintConfig

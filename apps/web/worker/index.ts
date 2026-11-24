@@ -1,27 +1,40 @@
-import { PgBoss } from "pg-boss"
+import path from "node:path"
 
-import { requireDatabaseUrl } from "../src/server/config/env"
-import { logError, logWarn } from "../src/server/infrastructure/logger"
-import { registerWorkerQueues } from "../src/server/jobs/outbox"
+import dotenv from "dotenv"
+
+import { createWorkerRuntime } from "../src/server/composition/worker"
+
+dotenv.config({ path: path.resolve(process.cwd(), ".env"), quiet: true })
+dotenv.config({ path: path.resolve(process.cwd(), "../../.env"), quiet: true })
 
 async function startWorker(): Promise<void> {
-  const connectionString = requireDatabaseUrl()
-  const boss = new PgBoss(connectionString)
+  const runOnce = process.argv.includes("--once")
+  const runtime = createWorkerRuntime()
 
-  boss.on("error", (error: Error) => {
-    logError("pg-boss worker error", {
-      operation: "worker.boss",
-      error: error.message,
+  await runtime.start()
+  const dispatched = await runtime.dispatchPending()
+  runtime.logWarn("ShipSwift background worker started", { runOnce, dispatched })
+
+  if (runOnce) {
+    // Allow queue worker loop a brief window to drain any immediately dispatched jobs.
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    await runtime.stop()
+    return
+  }
+
+  const timer = setInterval(() => {
+    void runtime.dispatchPending().catch((error: unknown) => {
+      runtime.logError("Outbox dispatch cycle failed", {
+        operation: "worker.dispatch",
+        error: error instanceof Error ? error.message : "Unknown error",
+      })
     })
-  })
-
-  await boss.start()
-  await registerWorkerQueues(boss)
-  logWarn("ShipSwift background worker started")
+  }, 5000)
 
   const shutdown = async (signal: string) => {
-    logWarn("Stopping ShipSwift background worker", { signal })
-    await boss.stop()
+    clearInterval(timer)
+    runtime.logWarn("Stopping ShipSwift background worker", { signal })
+    await runtime.stop()
     process.exit(0)
   }
 
@@ -34,9 +47,14 @@ async function startWorker(): Promise<void> {
 }
 
 startWorker().catch((error: unknown) => {
-  logError("Worker failed to start", {
-    operation: "worker.start",
-    error: error instanceof Error ? error.message : "Unknown error",
-  })
+  console.error(
+    JSON.stringify({
+      level: "error",
+      message: "Worker failed to start",
+      operation: "worker.start",
+      error: error instanceof Error ? error.message : "Unknown error",
+      timestamp: new Date().toISOString(),
+    }),
+  )
   process.exit(1)
 })

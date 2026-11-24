@@ -12,9 +12,10 @@
   },
   "include": [
     "worker/**/*.ts",
+    "src/server/composition/worker.ts",
     "src/server/config/**/*.ts",
     "src/server/infrastructure/**/*.ts",
     "src/server/jobs/**/*.ts"
   ],
-  "exclude": ["node_modules", ".next", "dist-worker"]
+  "exclude": ["node_modules", ".next", "dist-worker", "src/server/infrastructure/prisma.ts"]
 }
