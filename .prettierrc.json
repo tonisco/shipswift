@@ -5,5 +5,15 @@
   "printWidth": 100,
   "tabWidth": 2,
   "jsxSingleQuote": false,
-  "bracketSpacing": true
+  "bracketSpacing": true,
+  "overrides": [
+    {
+      "files": "apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx,css}",
+      "options": {
+        "plugins": ["prettier-plugin-tailwindcss"],
+        "tailwindStylesheet": "./apps/web/src/app/globals.css",
+        "tailwindFunctions": ["cn", "cva"]
+      }
+    }
+  ]
 }

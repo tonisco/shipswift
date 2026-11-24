@@ -31,6 +31,7 @@
   },
   "devDependencies": {
     "prettier": "^3.10.2",
+    "prettier-plugin-tailwindcss": "0.7.2",
     "turbo": "^2.11.14"
   }
 }

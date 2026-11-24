@@ -24,11 +24,11 @@ export function ScaffoldNotice({ badge, title, description, actions = [] }: Scaf
       <CardHeader className="gap-3">
         <Badge
           variant="outline"
-          className="border-primary/30 bg-primary/10 text-navy-deep uppercase tracking-wider font-bold"
+          className="border-primary/30 bg-primary/10 font-bold tracking-wider text-navy-deep uppercase"
         >
           {badge}
         </Badge>
-        <CardTitle className="text-2xl sm:text-3xl font-bold tracking-tight text-navy-deep">
+        <CardTitle className="text-2xl font-bold tracking-tight text-navy-deep sm:text-3xl">
           <h1>{title}</h1>
         </CardTitle>
         <CardDescription className="max-w-[68ch] text-base leading-relaxed text-muted-foreground">
