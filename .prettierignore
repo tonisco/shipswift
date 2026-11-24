@@ -4,6 +4,7 @@ node_modules/
 .turbo/
 dist/
 dist-worker/
+apps/web/src/generated/prisma/
 out/
 coverage/
 pnpm-lock.yaml

@@ -35,6 +35,7 @@ export async function checkDatabaseConnection(): Promise<boolean> {
 
   try {
     await activePool.query("SELECT 1")
+    await activePool.query("SELECT 1 FROM outbox_events LIMIT 1")
     return true
   } catch {
     return false
