@@ -20,4 +20,16 @@ test.describe("R0 foundation smoke checks", () => {
     expect(body.data?.status).toBe("ok")
     expect(typeof body.data?.timestamp).toBe("string")
   })
+
+  test("returns ready from GET /api/v1/ready when database is connected", async ({ request }) => {
+    const response = await request.get("/api/v1/ready")
+    expect(response.status()).toBe(200)
+
+    const body = (await response.json()) as {
+      data?: { status?: string; database?: string; timestamp?: string }
+    }
+    expect(body.data?.status).toBe("ready")
+    expect(body.data?.database).toBe("connected")
+    expect(typeof body.data?.timestamp).toBe("string")
+  })
 })
