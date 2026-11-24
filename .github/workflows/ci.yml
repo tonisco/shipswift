@@ -13,10 +13,25 @@ jobs:
   verify:
     name: Format, Lint, Typecheck, Test, Build
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shipswift
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       APP_URL: http://localhost:3000
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       EXPO_PUBLIC_API_URL: http://localhost:3000
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shipswift?schema=public
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
@@ -34,6 +49,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm db:generate
+
+      - name: Apply database migrations
+        run: pnpm db:deploy
 
       - name: Check formatting
         run: pnpm format:check
