@@ -1,10 +1,13 @@
-import "dotenv/config"
-
 import { z } from "zod"
 
 const optionalNonEmptyString = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
   z.string().min(1).optional(),
+)
+
+const optionalUrl = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z.string().url().optional(),
 )
 
 const envSchema = z.object({
@@ -17,11 +20,11 @@ const envSchema = z.object({
   STORAGE_PROVIDER: z.enum(["s3"]).default("s3"),
   PAYMENT_PROVIDER: z.enum(["none", "stripe", "paystack", "flutterwave"]).default("none"),
   BETTER_AUTH_SECRET: optionalNonEmptyString,
-  BETTER_AUTH_URL: z.string().url().optional(),
+  BETTER_AUTH_URL: optionalUrl,
   TRUSTED_ORIGINS: z.string().default("http://localhost:3000,shipswift://"),
   RESEND_API_KEY: optionalNonEmptyString,
   EMAIL_FROM: z.string().email().default("no-reply@shipswift.example"),
-  SENTRY_DSN: z.string().url().optional(),
+  SENTRY_DSN: optionalUrl,
 })
 
 export type ServerEnv = z.infer<typeof envSchema>

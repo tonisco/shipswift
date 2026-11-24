@@ -1,6 +1,11 @@
-import "dotenv/config"
+import path from "node:path"
 
+import dotenv from "dotenv"
 import { defineConfig } from "prisma/config"
+
+// Load apps/web/.env first when present, then fall back to monorepo root .env.
+dotenv.config({ path: path.resolve(import.meta.dirname, ".env"), quiet: true })
+dotenv.config({ path: path.resolve(import.meta.dirname, "../../.env"), quiet: true })
 
 export default defineConfig({
   schema: "prisma/schema.prisma",
