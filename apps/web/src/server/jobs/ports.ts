@@ -1,3 +1,5 @@
+export const DEFAULT_MAX_OUTBOX_ATTEMPTS = 5
+
 export interface OutboxRecord {
   readonly id: string
   readonly eventType: string
@@ -7,9 +9,12 @@ export interface OutboxRecord {
 }
 
 export interface OutboxStore {
-  claimPending(limit: number): Promise<readonly OutboxRecord[]>
+  claimPending(limit: number, maxAttempts?: number): Promise<readonly OutboxRecord[]>
+  releaseClaim(eventId: string, errorMessage?: string): Promise<void>
   markProcessed(eventId: string): Promise<void>
   markFailed(eventId: string, errorMessage: string): Promise<void>
+  countActive(): Promise<number>
+  countFailed(): Promise<number>
 }
 
 export interface JobMessage<TData = unknown> {

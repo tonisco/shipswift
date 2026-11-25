@@ -4,22 +4,29 @@ import { logError, logWarn } from "../infrastructure/logger"
 import { PgBossQueueAdapter } from "../infrastructure/pg-boss-queue"
 import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
+import type { OutboxStore } from "../jobs/ports"
 
 export interface WorkerRuntime {
   start(): Promise<void>
   dispatchPending(): Promise<number>
+  waitUntilDrained(timeoutMs?: number): Promise<void>
   stop(): Promise<void>
   logWarn: typeof logWarn
   logError: typeof logError
 }
 
+export interface WorkerRuntimeDependencies {
+  readonly outboxStore?: OutboxStore
+}
+
 /**
  * Worker composition root wiring concrete queue/outbox adapters into job orchestration.
  */
-export function createWorkerRuntime(): WorkerRuntime {
+export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): WorkerRuntime {
   const connectionString = requireDatabaseUrl()
   const queue = new PgBossQueueAdapter(connectionString)
-  const outboxStore = new PgOutboxStore()
+  const outboxStore = deps.outboxStore ?? new PgOutboxStore()
+  const failures: Array<{ readonly eventId?: string; readonly errorMessage: string }> = []
 
   queue.onError((error: Error) => {
     logError("Queue adapter error", {
@@ -31,13 +38,62 @@ export function createWorkerRuntime(): WorkerRuntime {
   return {
     async start(): Promise<void> {
       await queue.start()
-      await registerOutboxWorker(queue, outboxStore, {
-        warn: logWarn,
-        error: logError,
-      })
+      await registerOutboxWorker(
+        queue,
+        outboxStore,
+        {
+          warn: logWarn,
+          error: logError,
+        },
+        {
+          onJobFailed(eventId, errorMessage) {
+            failures.push({ eventId, errorMessage })
+          },
+        },
+      )
     },
     async dispatchPending(): Promise<number> {
       return dispatchPendingOutboxEvents(outboxStore, queue)
+    },
+    async waitUntilDrained(timeoutMs = 10_000): Promise<void> {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (failures.length > 0) {
+          const summary = failures
+            .map((failure) => `${failure.eventId ?? "unknown"}: ${failure.errorMessage}`)
+            .join("; ")
+          throw new Error(`One or more outbox jobs failed during run: ${summary}`)
+        }
+
+        const remaining = await outboxStore.countActive()
+        if (remaining === 0) {
+          const failedCount = await outboxStore.countFailed()
+          if (failures.length > 0 || failedCount > 0) {
+            throw new Error(
+              `Outbox drain detected ${Math.max(failures.length, failedCount)} failed event(s).`,
+            )
+          }
+          return
+        }
+        await dispatchPendingOutboxEvents(outboxStore, queue)
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+
+      if (failures.length > 0) {
+        const summary = failures
+          .map((failure) => `${failure.eventId ?? "unknown"}: ${failure.errorMessage}`)
+          .join("; ")
+        throw new Error(`One or more outbox jobs failed during run: ${summary}`)
+      }
+
+      const remaining = await outboxStore.countActive()
+      if (remaining > 0) {
+        throw new Error(`Timed out waiting for ${remaining} outbox event(s) to finish processing.`)
+      }
+      const failedCount = await outboxStore.countFailed()
+      if (failedCount > 0) {
+        throw new Error(`Outbox drain detected ${failedCount} failed event(s).`)
+      }
     },
     async stop(): Promise<void> {
       await queue.stop()

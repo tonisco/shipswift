@@ -16,9 +16,12 @@ async function startWorker(): Promise<void> {
   runtime.logWarn("ShipSwift background worker started", { runOnce, dispatched })
 
   if (runOnce) {
-    // Allow queue worker loop a brief window to drain any immediately dispatched jobs.
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    await runtime.stop()
+    try {
+      await runtime.waitUntilDrained()
+      runtime.logWarn("ShipSwift one-shot worker drained outbox", { dispatched })
+    } finally {
+      await runtime.stop()
+    }
     return
   }
 

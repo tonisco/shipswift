@@ -13,7 +13,8 @@ export interface OutboxJobPayload {
 }
 
 /**
- * Claims pending outbox records from any OutboxStore and publishes them via JobPublisher.
+ * Claims pending outbox records and publishes them via JobPublisher.
+ * Any record whose publish fails (plus remaining unpublished batch rows) is immediately released back to pending.
  */
 export async function dispatchPendingOutboxEvents(
   outboxStore: OutboxStore,
@@ -21,22 +22,45 @@ export async function dispatchPendingOutboxEvents(
   limit = 25,
 ): Promise<number> {
   const claimed = await outboxStore.claimPending(limit)
+  let publishedCount = 0
 
-  for (const record of claimed) {
-    await publisher.publish<OutboxJobPayload>(
-      WORKER_QUEUES.OUTBOX_DISPATCH,
-      {
-        eventId: record.id,
-        eventType: record.eventType,
-        aggregateType: record.aggregateType,
-        aggregateId: record.aggregateId,
-        payload: record.payload,
-      },
-      { singletonKey: record.id },
-    )
+  for (let index = 0; index < claimed.length; index += 1) {
+    const record = claimed[index]
+    if (!record) {
+      continue
+    }
+
+    try {
+      const jobId = await publisher.publish<OutboxJobPayload>(
+        WORKER_QUEUES.OUTBOX_DISPATCH,
+        {
+          eventId: record.id,
+          eventType: record.eventType,
+          aggregateType: record.aggregateType,
+          aggregateId: record.aggregateId,
+          payload: record.payload,
+        },
+        { singletonKey: record.id },
+      )
+      if (jobId !== null) publishedCount += 1
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown publish error"
+      await outboxStore.releaseClaim(record.id, message).catch(() => undefined)
+      for (let rest = index + 1; rest < claimed.length; rest += 1) {
+        const remaining = claimed[rest]
+        if (remaining) {
+          await outboxStore.releaseClaim(remaining.id).catch(() => undefined)
+        }
+      }
+      throw error
+    }
   }
 
-  return claimed.length
+  return publishedCount
+}
+
+export interface OutboxWorkerOptions {
+  readonly onJobFailed?: (eventId: string | undefined, errorMessage: string) => void
 }
 
 /**
@@ -46,6 +70,7 @@ export async function registerOutboxWorker(
   worker: JobWorker,
   outboxStore: OutboxStore,
   logger: JobLogger,
+  options: OutboxWorkerOptions = {},
 ): Promise<void> {
   await worker.ensureQueue(WORKER_QUEUES.OUTBOX_DISPATCH)
 
@@ -64,6 +89,7 @@ export async function registerOutboxWorker(
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown worker error"
+        options.onJobFailed?.(eventId, message)
         if (eventId) {
           await outboxStore.markFailed(eventId, message).catch(() => undefined)
         }
