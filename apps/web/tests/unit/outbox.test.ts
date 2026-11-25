@@ -33,11 +33,18 @@ describe("outbox orchestration with fake ports", () => {
           } satisfies OutboxRecord,
         ]
       },
+      async releaseClaim() {},
       async markProcessed(eventId: string) {
         processedIds.push(eventId)
       },
       async markFailed(eventId: string) {
         failedIds.push(eventId)
+      },
+      async countActive() {
+        return 0
+      },
+      async countFailed() {
+        return 0
       },
     }
 
@@ -73,5 +80,132 @@ describe("outbox orchestration with fake ports", () => {
     await handler?.([{ id: "job-1", data: published[0]?.payload }])
     expect(processedIds).toEqual(["evt-1"])
     expect(failedIds).toEqual([])
+  })
+
+  it("releases failed and remaining unpublished claims when publish fails so retries reclaim them", async () => {
+    const state = new Map<string, { status: "pending" | "dispatched"; lastError?: string }>([
+      ["evt-1", { status: "pending" }],
+      ["evt-2", { status: "pending" }],
+    ])
+    const records: OutboxRecord[] = [
+      {
+        id: "evt-1",
+        eventType: "quote.requested",
+        aggregateType: "quote",
+        aggregateId: "q-1",
+        payload: {},
+      },
+      {
+        id: "evt-2",
+        eventType: "quote.requested",
+        aggregateType: "quote",
+        aggregateId: "q-2",
+        payload: {},
+      },
+    ]
+
+    const store: OutboxStore = {
+      async claimPending(limit) {
+        const claimed: OutboxRecord[] = []
+        for (const record of records) {
+          const entry = state.get(record.id)
+          if (entry?.status === "pending" && claimed.length < limit) {
+            entry.status = "dispatched"
+            claimed.push(record)
+          }
+        }
+        return claimed
+      },
+      async releaseClaim(eventId, errorMessage) {
+        const entry = state.get(eventId)
+        if (entry) {
+          entry.status = "pending"
+          if (errorMessage) {
+            entry.lastError = errorMessage
+          }
+        }
+      },
+      async markProcessed() {},
+      async markFailed() {},
+      async countActive() {
+        return [...state.values()].length
+      },
+      async countFailed() {
+        return 0
+      },
+    }
+
+    let shouldFail = true
+    const publishedIds: string[] = []
+    const flakyPublisher: JobPublisher = {
+      async publish(_queue, payload) {
+        if (shouldFail) {
+          throw new Error("Queue unavailable")
+        }
+        publishedIds.push((payload as { eventId: string }).eventId)
+        return "job-ok"
+      },
+    }
+
+    await expect(dispatchPendingOutboxEvents(store, flakyPublisher)).rejects.toThrow(
+      "Queue unavailable",
+    )
+    expect(state.get("evt-1")).toEqual({ status: "pending", lastError: "Queue unavailable" })
+    expect(state.get("evt-2")).toEqual({ status: "pending" })
+
+    shouldFail = false
+    const retried = await dispatchPendingOutboxEvents(store, flakyPublisher)
+    expect(retried).toBe(2)
+    expect(publishedIds).toEqual(["evt-1", "evt-2"])
+  })
+
+  it("marks failed and notifies onJobFailed when worker job processing throws", async () => {
+    const failedCalls: Array<{ eventId?: string; message: string }> = []
+    const markedFailed: Array<{ eventId: string; message: string }> = []
+    let subscribedHandler: ((jobs: readonly JobMessage<unknown>[]) => Promise<void>) | undefined
+
+    const store: OutboxStore = {
+      async claimPending() {
+        return []
+      },
+      async releaseClaim() {},
+      async markProcessed() {
+        throw new Error("Simulated handler boom")
+      },
+      async markFailed(eventId, errorMessage) {
+        markedFailed.push({ eventId, message: errorMessage })
+      },
+      async countActive() {
+        return 0
+      },
+      async countFailed() {
+        return markedFailed.length
+      },
+    }
+
+    const worker: JobWorker = {
+      async ensureQueue() {},
+      async subscribe(_queue, handler) {
+        subscribedHandler = handler as (jobs: readonly JobMessage<unknown>[]) => Promise<void>
+      },
+    }
+
+    await registerOutboxWorker(
+      worker,
+      store,
+      { warn() {}, error() {} },
+      {
+        onJobFailed(eventId, message) {
+          failedCalls.push({ eventId, message })
+        },
+      },
+    )
+
+    await expect(
+      subscribedHandler?.([{ id: "job-1", data: { eventId: "evt-fail", eventType: "test" } }]),
+    ).rejects.toThrow("Simulated handler boom")
+
+    expect(failedCalls).toEqual([{ eventId: "evt-fail", message: "Simulated handler boom" }])
+    expect(markedFailed).toEqual([{ eventId: "evt-fail", message: "Simulated handler boom" }])
   })
 })
