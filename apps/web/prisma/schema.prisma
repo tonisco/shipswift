@@ -27,7 +27,10 @@ model OutboxEvent {
   aggregateId   String       @map("aggregate_id")
   payload       Json
   status        OutboxStatus @default(pending)
+  /// Dispatch claims, including renewed leases.
   attempts      Int          @default(0)
+  /// Handler failures that count toward the retry limit.
+  failedAttempts Int         @default(0) @map("failed_attempts")
   availableAt   DateTime     @default(now()) @map("available_at")
   processedAt   DateTime?    @map("processed_at")
   lastError     String?      @map("last_error")
