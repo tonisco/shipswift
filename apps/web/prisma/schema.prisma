@@ -20,21 +20,82 @@ enum WebhookStatus {
   failed
 }
 
+enum StaffRole {
+  none
+  operations
+  finance
+  config_admin
+}
+
+enum CompanyStatus {
+  active
+  closed
+}
+
+enum CompanyMemberRole {
+  customer_admin
+  customer_member
+}
+
+enum MembershipStatus {
+  active
+  removed
+  left
+}
+
+enum InvitationStatus {
+  pending
+  accepted
+  declined
+  revoked
+  expired
+}
+
+enum InquiryStatus {
+  received
+  queued
+  dispatched
+  failed
+  resolved
+}
+
+enum EmailDeliveryStatus {
+  queued
+  accepted
+  delivered
+  bounced
+  complained
+  failed
+  suppressed
+}
+
+enum DeletionRequestSource {
+  web_settings
+  mobile_settings
+  web_public
+}
+
+enum DeletionRequestStatus {
+  requested
+  blocked_sole_admin
+  completed
+}
+
 model OutboxEvent {
-  id            String       @id @default(uuid()) @db.Uuid
-  eventType     String       @map("event_type")
-  aggregateType String       @map("aggregate_type")
-  aggregateId   String       @map("aggregate_id")
-  payload       Json
-  status        OutboxStatus @default(pending)
+  id             String       @id @default(uuid()) @db.Uuid
+  eventType      String       @map("event_type")
+  aggregateType  String       @map("aggregate_type")
+  aggregateId    String       @map("aggregate_id")
+  payload        Json
+  status         OutboxStatus @default(pending)
   /// Dispatch claims, including renewed leases.
-  attempts      Int          @default(0)
+  attempts       Int          @default(0)
   /// Handler failures that count toward the retry limit.
-  failedAttempts Int         @default(0) @map("failed_attempts")
-  availableAt   DateTime     @default(now()) @map("available_at")
-  processedAt   DateTime?    @map("processed_at")
-  lastError     String?      @map("last_error")
-  createdAt     DateTime     @default(now()) @map("created_at")
+  failedAttempts Int          @default(0) @map("failed_attempts")
+  availableAt    DateTime     @default(now()) @map("available_at")
+  processedAt    DateTime?    @map("processed_at")
+  lastError      String?      @map("last_error")
+  createdAt      DateTime     @default(now()) @map("created_at")
 
   @@index([status, availableAt])
   @@index([aggregateType, aggregateId])
@@ -82,4 +143,263 @@ model WebhookEvent {
 
   @@unique([provider, externalEventId])
   @@map("webhook_events")
+}
+
+model User {
+  id                String                   @id
+  name              String
+  email             String                   @unique
+  emailVerified     Boolean                  @default(false)
+  image             String?
+  twoFactorEnabled  Boolean?                 @default(false)
+  staffRole         StaffRole                @default(none) @map("staff_role")
+  deletedAt         DateTime?                @map("deleted_at")
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+  sessions          Session[]
+  accounts          Account[]
+  twofactors        TwoFactor[]
+  memberships       CompanyMembership[]
+  staffAssignments  StaffAssignment[]
+  preferences       UserPreferences?
+  sentInvitations   CompanyInvitation[]      @relation("InvitedByUser")
+  acceptedInvites   CompanyInvitation[]      @relation("AcceptedByUser")
+  deletionRequests  AccountDeletionRequest[]
+  assignedInquiries PublicInquiry[]          @relation("InquiryAssignee")
+
+  @@map("user")
+}
+
+model Session {
+  id                  String    @id
+  expiresAt           DateTime
+  token               String    @unique
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  ipAddress           String?
+  userAgent           String?
+  userId              String
+  twoFactorVerifiedAt DateTime? @map("two_factor_verified_at")
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model TwoFactor {
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String
+  verified                Boolean?  @default(true)
+  failedVerificationCount Int?      @default(0)
+  lockedUntil             DateTime?
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([secret])
+  @@index([userId])
+  @@map("twoFactor")
+}
+
+model Company {
+  id               String              @id @default(uuid()) @db.Uuid
+  name             String
+  legalName        String?             @map("legal_name")
+  country          String
+  addressLine1     String?             @map("address_line1")
+  city             String?
+  postalCode       String?             @map("postal_code")
+  primaryEmail     String?             @map("primary_email")
+  phone            String?
+  defaultService   String              @default("Ocean freight") @map("default_service")
+  defaultVolume    String?             @map("default_volume")
+  defaultLane      String?             @map("default_lane")
+  status           CompanyStatus       @default(active)
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
+  billingProfile   BillingProfile?
+  memberships      CompanyMembership[]
+  staffAssignments StaffAssignment[]
+  invitations      CompanyInvitation[]
+
+  @@map("companies")
+}
+
+model BillingProfile {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @unique @map("company_id") @db.Uuid
+  billingName      String   @map("billing_name")
+  billingEmail     String   @map("billing_email")
+  taxId            String?  @map("tax_id")
+  addressLine1     String?  @map("address_line1")
+  city             String?
+  country          String
+  currency         String   @default("USD")
+  paymentTermsDays Int      @default(30) @map("payment_terms_days")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("billing_profiles")
+}
+
+model CompanyMembership {
+  id        String            @id @default(uuid()) @db.Uuid
+  userId    String            @map("user_id")
+  companyId String            @map("company_id") @db.Uuid
+  role      CompanyMemberRole @default(customer_member)
+  status    MembershipStatus  @default(active)
+  createdAt DateTime          @default(now()) @map("created_at")
+  updatedAt DateTime          @updatedAt @map("updated_at")
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, companyId])
+  @@index([companyId, status])
+  @@map("company_memberships")
+}
+
+model StaffAssignment {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id")
+  companyId String   @map("company_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+  @@map("staff_assignments")
+}
+
+model CompanyInvitation {
+  id           String            @id @default(uuid()) @db.Uuid
+  companyId    String            @map("company_id") @db.Uuid
+  email        String
+  name         String?
+  role         CompanyMemberRole @default(customer_member)
+  tokenHash    String            @unique @map("token_hash")
+  status       InvitationStatus  @default(pending)
+  invitedById  String            @map("invited_by_id")
+  acceptedById String?           @map("accepted_by_id")
+  expiresAt    DateTime          @map("expires_at")
+  respondedAt  DateTime?         @map("responded_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  company      Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invitedBy    User              @relation("InvitedByUser", fields: [invitedById], references: [id], onDelete: Restrict)
+  acceptedBy   User?             @relation("AcceptedByUser", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status])
+  @@index([email, status])
+  @@map("company_invitations")
+}
+
+model UserPreferences {
+  id                   String   @id @default(uuid()) @db.Uuid
+  userId               String   @unique @map("user_id")
+  activeCompanyId      String?  @map("active_company_id") @db.Uuid
+  shipmentUpdatesEmail Boolean  @default(true) @map("shipment_updates_email")
+  billingUpdatesEmail  Boolean  @default(true) @map("billing_updates_email")
+  marketingOptIn       Boolean  @default(false) @map("marketing_opt_in")
+  timezone             String   @default("UTC")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+model PublicInquiry {
+  id              String        @id @default(uuid()) @db.Uuid
+  name            String
+  email           String
+  companyName     String        @map("company_name")
+  topic           String
+  frequency       String?
+  message         String
+  status          InquiryStatus @default(received)
+  assignedStaffId String?       @map("assigned_staff_id")
+  resolutionNotes String?       @map("resolution_notes")
+  outboxEventId   String?       @map("outbox_event_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+  assignedStaff   User?         @relation("InquiryAssignee", fields: [assignedStaffId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@map("public_inquiries")
+}
+
+model EmailDelivery {
+  id                String              @id @default(uuid()) @db.Uuid
+  internalMessageId String              @unique @map("internal_message_id")
+  provider          String
+  providerAccountId String              @map("provider_account_id")
+  externalMessageId String?             @map("external_message_id")
+  recipientEmail    String              @map("recipient_email")
+  templateName      String              @map("template_name")
+  status            EmailDeliveryStatus @default(queued)
+  lastError         String?             @map("last_error")
+  outboxEventId     String?             @map("outbox_event_id") @db.Uuid
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
+
+  @@index([recipientEmail, createdAt])
+  @@index([status, createdAt])
+  @@map("email_deliveries")
+}
+
+model AccountDeletionRequest {
+  id              String                @id @default(uuid()) @db.Uuid
+  userId          String?               @map("user_id")
+  email           String
+  source          DeletionRequestSource
+  status          DeletionRequestStatus @default(requested)
+  reason          String?
+  retainedSummary String                @map("retained_summary")
+  completedAt     DateTime?             @map("completed_at")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+  user            User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([email, createdAt])
+  @@map("account_deletion_requests")
+}
+
+model RateLimitBucket {
+  key     String   @id
+  count   Int
+  resetAt DateTime @map("reset_at")
+
+  @@index([resetAt])
+  @@map("rate_limit_buckets")
 }
