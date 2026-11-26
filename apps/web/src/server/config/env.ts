@@ -17,13 +17,23 @@ const envSchema = z.object({
   DATABASE_URL: optionalNonEmptyString,
   DIRECT_DATABASE_URL: optionalNonEmptyString,
   EMAIL_PROVIDER: z.enum(["resend", "console"]).default("resend"),
+  REQUIRE_EMAIL_VERIFICATION: z.enum(["true", "false"]).default("false"),
   STORAGE_PROVIDER: z.enum(["s3"]).default("s3"),
   PAYMENT_PROVIDER: z.enum(["none", "stripe", "paystack", "flutterwave"]).default("none"),
   BETTER_AUTH_SECRET: optionalNonEmptyString,
   BETTER_AUTH_URL: optionalUrl,
   TRUSTED_ORIGINS: z.string().default("http://localhost:3000,shipswift://"),
+  GOOGLE_CLIENT_ID: optionalNonEmptyString,
+  GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
+  APPLE_CLIENT_ID: optionalNonEmptyString,
+  APPLE_CLIENT_SECRET: optionalNonEmptyString,
+  APPLE_TEAM_ID: optionalNonEmptyString,
+  APPLE_KEY_ID: optionalNonEmptyString,
+  APPLE_PRIVATE_KEY: optionalNonEmptyString,
   RESEND_API_KEY: optionalNonEmptyString,
+  RESEND_WEBHOOK_SECRET: optionalNonEmptyString,
   EMAIL_FROM: z.string().email().default("no-reply@shipswift.example"),
+  OPERATIONS_INBOX_EMAIL: z.string().email().default("operations@shipswift.example"),
   SENTRY_DSN: optionalUrl,
 })
 
@@ -46,13 +56,23 @@ export function getServerEnv(): ServerEnv {
     DATABASE_URL: process.env.DATABASE_URL,
     DIRECT_DATABASE_URL: process.env.DIRECT_DATABASE_URL,
     EMAIL_PROVIDER: process.env.EMAIL_PROVIDER,
+    REQUIRE_EMAIL_VERIFICATION: process.env.REQUIRE_EMAIL_VERIFICATION,
     STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
     PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
     TRUSTED_ORIGINS: process.env.TRUSTED_ORIGINS,
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    APPLE_CLIENT_ID: process.env.APPLE_CLIENT_ID,
+    APPLE_CLIENT_SECRET: process.env.APPLE_CLIENT_SECRET,
+    APPLE_TEAM_ID: process.env.APPLE_TEAM_ID,
+    APPLE_KEY_ID: process.env.APPLE_KEY_ID,
+    APPLE_PRIVATE_KEY: process.env.APPLE_PRIVATE_KEY,
     RESEND_API_KEY: process.env.RESEND_API_KEY,
+    RESEND_WEBHOOK_SECRET: process.env.RESEND_WEBHOOK_SECRET,
     EMAIL_FROM: process.env.EMAIL_FROM,
+    OPERATIONS_INBOX_EMAIL: process.env.OPERATIONS_INBOX_EMAIL,
     SENTRY_DSN: process.env.SENTRY_DSN,
   })
 
@@ -65,6 +85,10 @@ export function getServerEnv(): ServerEnv {
 
   cachedEnv = parsed.data
   return cachedEnv
+}
+
+export function resetServerEnvCache(): void {
+  cachedEnv = null
 }
 
 /**
