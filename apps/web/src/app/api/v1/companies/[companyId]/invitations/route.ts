@@ -1,0 +1,50 @@
+import { NextResponse } from "next/server"
+
+import { createInvitationSchema } from "@/contracts/r1"
+import { resolveServerActor } from "@/server/auth/session"
+import { createIdentityRepo, createInvitationNotifier } from "@/server/composition/identity"
+import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
+import {
+  createCompanyInvitation,
+  listCompanyInvitations,
+} from "@/server/modules/identity/application/use-cases"
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ companyId: string }> },
+): Promise<NextResponse> {
+  return withApiHandler(request, { operation: "companies.invitations.list" }, async () => {
+    const { companyId } = await context.params
+    assertValidUuid(companyId, "companyId")
+    const actor = await resolveServerActor(request.headers)
+    const invitations = await listCompanyInvitations(createIdentityRepo(), actor, companyId)
+    return NextResponse.json({ data: invitations, page: { nextCursor: null } }, { status: 200 })
+  })
+}
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ companyId: string }> },
+): Promise<NextResponse> {
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "companies.invitations.create" },
+    async (requestId) => {
+      const { companyId } = await context.params
+      assertValidUuid(companyId, "companyId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createInvitationSchema)
+      const { invitation } = await createCompanyInvitation(
+        createIdentityRepo(),
+        createInvitationNotifier(),
+        actor,
+        companyId,
+        {
+          ...body,
+          requestId,
+        },
+      )
+      return NextResponse.json({ data: invitation }, { status: 201 })
+    },
+  )
+}
