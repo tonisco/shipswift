@@ -61,6 +61,7 @@ export async function dispatchPendingOutboxEvents(
 
 export interface OutboxWorkerOptions {
   readonly onJobFailed?: (eventId: string | undefined, errorMessage: string) => void
+  readonly onProcessEvent?: (event: OutboxJobPayload) => Promise<void>
 }
 
 /**
@@ -78,6 +79,9 @@ export async function registerOutboxWorker(
     for (const job of jobs) {
       const eventId = job.data?.eventId
       try {
+        if (options.onProcessEvent && job.data) {
+          await options.onProcessEvent(job.data)
+        }
         if (eventId) {
           await outboxStore.markProcessed(eventId)
         }

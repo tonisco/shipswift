@@ -5,6 +5,9 @@ import { PgBossQueueAdapter } from "../infrastructure/pg-boss-queue"
 import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
+import { processInquiryOutboxEmail } from "../modules/communications/application/use-cases"
+import { COMMUNICATIONS_EVENT_TYPES } from "../modules/communications/domain/email"
+import { createCommunicationsDeps } from "./communications"
 
 export interface WorkerRuntime {
   start(): Promise<void>
@@ -48,6 +51,20 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
         {
           onJobFailed(eventId, errorMessage) {
             failures.push({ eventId, errorMessage })
+          },
+          async onProcessEvent(event) {
+            if (event.eventType === COMMUNICATIONS_EVENT_TYPES.SEND_INQUIRY_NOTIFICATION) {
+              const payload = event.payload as {
+                readonly inquiryId?: string
+                readonly internalMessageId?: string
+              }
+              if (payload?.inquiryId && payload?.internalMessageId) {
+                await processInquiryOutboxEmail(createCommunicationsDeps(), {
+                  inquiryId: payload.inquiryId,
+                  internalMessageId: payload.internalMessageId,
+                })
+              }
+            }
           },
         },
       )
