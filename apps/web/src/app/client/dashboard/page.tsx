@@ -1,12 +1,5 @@
-import { ScaffoldNotice } from "@/components/scaffold-notice"
+import { PortalDashboardPage } from "@/components/portal-settings-routes"
 
-export default function ClientDashboardPlaceholderPage() {
-  return (
-    <ScaffoldNotice
-      badge="R2 Client Shell"
-      title="Client Workspace"
-      description="Customer shipping overview, quotes, bookings, documents, and billing screens will live under /client/* once R1 session guards and R2 workflows ship."
-      actions={[{ href: "/", label: "Return Home", variant: "dark" }]}
-    />
-  )
+export default function ClientDashboardPage() {
+  return <PortalDashboardPage portal="client" />
 }
