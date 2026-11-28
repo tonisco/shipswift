@@ -1,17 +1,35 @@
-import { ScaffoldNotice } from "@/components/scaffold-notice"
+import { ArrowRight, Clock } from "lucide-react"
+import Link from "next/link"
+
+import { AuthShell } from "@/components/auth-shell"
 
 export default function SessionExpiredPage() {
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-10">
-      <ScaffoldNotice
-        badge="401 Session Expired"
-        title="Please sign in again"
-        description="Your ShipSwift session expired or was revoked. Re-authenticate to continue your workflow."
-        actions={[
-          { href: "/login", label: "Sign In Again", variant: "primary" },
-          { href: "/", label: "Return Home", variant: "dark" },
-        ]}
-      />
-    </main>
+    <AuthShell
+      eyebrow="Session expired"
+      title="Let’s get you back in."
+      intro="Your authentication session expired or was revoked. Sign in again to restore workspace access."
+    >
+      <div className="space-y-5">
+        <div className="bg-surface inline-flex size-12 items-center justify-center rounded-xl text-navy">
+          <Clock className="size-6" aria-hidden="true" />
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Link
+            href="/login"
+            className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep"
+          >
+            <span>Sign in again</span>
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </Link>
+          <Link
+            href="/contact"
+            className="text-ink inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold"
+          >
+            Get help
+          </Link>
+        </div>
+      </div>
+    </AuthShell>
   )
 }
