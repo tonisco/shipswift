@@ -1,4 +1,6 @@
-import Constants from "expo-constants"
+import * as Network from "expo-network"
+
+import { AUTH_BASE_URL, authClient } from "./auth-client"
 
 export interface ApiErrorPayload {
   readonly code: string
@@ -30,19 +32,48 @@ export interface HealthResponse {
   }
 }
 
-function resolveApiBaseUrl(): string {
-  const extra = Constants.expoConfig?.extra as { apiUrl?: unknown } | undefined
-  const configured =
-    process.env.EXPO_PUBLIC_API_URL ??
-    (typeof extra?.apiUrl === "string" ? extra.apiUrl : undefined) ??
-    "http://localhost:3000"
-  return configured.replace(/\/+$/, "")
+export interface MobileMeResponse {
+  readonly data: {
+    readonly user: {
+      readonly id: string
+      readonly name: string
+      readonly email: string
+      readonly emailVerified: boolean
+      readonly twoFactorEnabled: boolean
+      readonly staffRole: "none" | "operations" | "finance" | "config_admin"
+    }
+    readonly assurance: {
+      readonly requiredByPolicy: boolean
+      readonly twoFactorVerifiedForSession: boolean
+      readonly requiresTwoFactorEnrollment: boolean
+      readonly requiresTwoFactorChallenge: boolean
+    }
+    readonly activeCompanyId: string | null
+    readonly activeRole: "customer_admin" | "customer_member" | null
+    readonly memberships: readonly {
+      readonly membershipId: string
+      readonly companyId: string
+      readonly companyName: string
+      readonly role: "customer_admin" | "customer_member"
+      readonly status: string
+    }[]
+  }
 }
 
-export const API_BASE_URL = resolveApiBaseUrl()
+export const API_BASE_URL = AUTH_BASE_URL
+
+export async function isNetworkOnline(): Promise<boolean> {
+  try {
+    const state = await Network.getNetworkStateAsync()
+    return Boolean(state.isConnected && state.isInternetReachable !== false)
+  } catch {
+    return true
+  }
+}
 
 /**
- * Typed fetch wrapper for ShipSwift /api/v1 endpoints with session cookie forwarding.
+ * Typed fetch wrapper for ShipSwift /api/v1 endpoints forwarding Better Auth session cookies
+ * exclusively to the configured ShipSwift host.
  */
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`
@@ -54,10 +85,18 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     headers.set("Content-Type", "application/json")
   }
 
+  // Only forward stored session cookies to the configured ShipSwift backend origin.
+  if (url.startsWith(`${API_BASE_URL}/`)) {
+    const cookie = await authClient.getCookie()
+    if (cookie) {
+      headers.set("Cookie", cookie)
+    }
+  }
+
   const response = await fetch(url, {
     ...init,
     headers,
-    credentials: "include",
+    credentials: "omit",
   })
 
   if (!response.ok) {
@@ -78,7 +117,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
         }
       }
     } catch {
-      // Fall back to default normalized error when response body is not JSON.
+      // Preserve default payload for non-JSON error responses.
     }
 
     throw new ApiClientError(response.status, errorPayload)
@@ -88,5 +127,97 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 }
 
 export function getApiHealth(): Promise<HealthResponse> {
-  return apiRequest<HealthResponse>("/health", { method: "GET" })
+  return apiRequest<HealthResponse>("/health")
+}
+
+export function getMobileMe(): Promise<MobileMeResponse> {
+  return apiRequest<MobileMeResponse>("/me")
+}
+
+export function createMobileCompany(input: {
+  readonly name: string
+  readonly country: string
+  readonly defaultService: "Ocean freight" | "Air freight" | "Road freight"
+  readonly defaultLane?: string
+}): Promise<{ readonly data: { readonly id: string; readonly name: string } }> {
+  return apiRequest("/companies", {
+    method: "POST",
+    body: JSON.stringify(input),
+  })
+}
+
+export function switchMobileActiveCompany(companyId: string): Promise<unknown> {
+  return apiRequest("/me/active-company", {
+    method: "POST",
+    body: JSON.stringify({ companyId }),
+  })
+}
+
+export function acceptMobileInvitation(token: string): Promise<unknown> {
+  return apiRequest("/invitations/accept", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  })
+}
+
+export function declineMobileInvitation(token: string): Promise<unknown> {
+  return apiRequest("/invitations/decline", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  })
+}
+
+export interface MobileCompanyMember {
+  readonly id: string
+  readonly userId: string
+  readonly companyId: string
+  readonly name: string
+  readonly email: string
+  readonly role: "customer_admin" | "customer_member"
+  readonly status: string
+  readonly twoFactorEnabled: boolean
+}
+
+export function getMobileCompanyMembers(
+  companyId: string,
+): Promise<{ readonly data: readonly MobileCompanyMember[] }> {
+  return apiRequest(`/companies/${companyId}/members`)
+}
+
+export function transferMobileCompanyAdmin(
+  companyId: string,
+  input: {
+    readonly toMemberId: string
+    readonly currentPassword?: string
+    readonly totpCode?: string
+  },
+): Promise<{ readonly data: readonly MobileCompanyMember[] }> {
+  return apiRequest(`/companies/${companyId}/transfer-admin`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })
+}
+
+export function leaveMobileCompany(companyId: string): Promise<unknown> {
+  return apiRequest(`/companies/${companyId}/leave`, {
+    method: "POST",
+  })
+}
+
+export function requestMobileAccountDeletion(input: {
+  readonly confirmEmail: string
+  readonly reason?: string
+  readonly currentPassword?: string
+  readonly totpCode?: string
+}): Promise<unknown> {
+  return apiRequest("/me/deletion-requests", {
+    method: "POST",
+    body: JSON.stringify({
+      source: "mobile_settings",
+      confirmEmail: input.confirmEmail,
+      reason: input.reason || null,
+      ...(input.currentPassword ? { currentPassword: input.currentPassword } : {}),
+      ...(input.totpCode ? { totpCode: input.totpCode } : {}),
+    }),
+  })
 }

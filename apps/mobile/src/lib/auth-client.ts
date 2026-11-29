@@ -1,20 +1,28 @@
-import { API_BASE_URL } from "./api"
+import { expoClient } from "@better-auth/expo/client"
+import { twoFactorClient } from "better-auth/client/plugins"
+import { createAuthClient } from "better-auth/react"
+import Constants from "expo-constants"
+import * as SecureStore from "expo-secure-store"
 
-export interface MobileAuthSessionPlaceholder {
-  readonly status: "unauthenticated"
-  readonly provider: "better-auth-pending-r1"
-  readonly authBaseUrl: string
-  readonly note: string
+function resolveApiOrigin(): string {
+  const extra = Constants.expoConfig?.extra as { apiUrl?: unknown } | undefined
+  const configured =
+    process.env.EXPO_PUBLIC_API_URL ??
+    (typeof extra?.apiUrl === "string" ? extra.apiUrl : undefined) ??
+    "http://localhost:3000"
+  return configured.replace(/\/+$/, "")
 }
 
-/**
- * R0 placeholder for Better Auth + @better-auth/expo client integration (scheduled for R1).
- */
-export function getAuthSessionPlaceholder(): MobileAuthSessionPlaceholder {
-  return {
-    status: "unauthenticated",
-    provider: "better-auth-pending-r1",
-    authBaseUrl: `${API_BASE_URL}/api/auth`,
-    note: "Better Auth Expo client and TOTP flows will be wired in R1.",
-  }
-}
+export const AUTH_BASE_URL = resolveApiOrigin()
+
+export const authClient = createAuthClient({
+  baseURL: AUTH_BASE_URL,
+  plugins: [
+    expoClient({
+      scheme: "shipswift",
+      storagePrefix: "shipswift",
+      storage: SecureStore,
+    }),
+    twoFactorClient(),
+  ],
+})
