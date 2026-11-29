@@ -1,5 +1,6 @@
-import { useState } from "react"
-import { ScrollView, StyleSheet } from "react-native"
+import { router, useFocusEffect } from "expo-router"
+import { useCallback, useState } from "react"
+import { ScrollView, StyleSheet, View } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
 import { HintRow } from "@/components/hint-row"
@@ -9,39 +10,119 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { BottomTabInset, BrandPalette, MaxContentWidth, Spacing } from "@/constants/theme"
-import { API_BASE_URL, getApiHealth } from "@/lib/api"
-import { getAuthSessionPlaceholder } from "@/lib/auth-client"
+import {
+  API_BASE_URL,
+  ApiClientError,
+  getApiHealth,
+  getMobileMe,
+  isNetworkOnline,
+  type MobileMeResponse,
+  switchMobileActiveCompany,
+} from "@/lib/api"
 
-type HealthCheckState =
-  | { readonly kind: "idle" }
+type SessionViewState =
   | { readonly kind: "loading" }
-  | { readonly kind: "ok"; readonly timestamp: string }
+  | { readonly kind: "unauthenticated"; readonly expired: boolean }
+  | { readonly kind: "authenticated"; readonly data: MobileMeResponse["data"] }
   | { readonly kind: "error"; readonly message: string }
 
 export default function HomeScreen() {
-  const [healthState, setHealthState] = useState<HealthCheckState>({ kind: "idle" })
-  const authPlaceholder = getAuthSessionPlaceholder()
+  const [online, setOnline] = useState(true)
+  const [sessionState, setSessionState] = useState<SessionViewState>({ kind: "loading" })
+  const [healthLabel, setHealthLabel] = useState("Not checked")
+  const [companySwitchFeedback, setCompanySwitchFeedback] = useState<string | null>(null)
+  const [switchingCompanyId, setSwitchingCompanyId] = useState<string | null>(null)
+
+  const refreshWorkspace = useCallback(async () => {
+    const reachable = await isNetworkOnline()
+    setOnline(reachable)
+    if (!reachable) {
+      setSessionState({
+        kind: "error",
+        message: "Device is offline. Reconnect to refresh session.",
+      })
+      return
+    }
+
+    try {
+      const me = await getMobileMe()
+      setSessionState({ kind: "authenticated", data: me.data })
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        setSessionState({ kind: "unauthenticated", expired: true })
+        return
+      }
+      setSessionState({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Unable to load account context.",
+      })
+    }
+  }, [])
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true
+      void isNetworkOnline().then(async (reachable) => {
+        if (!active) {
+          return
+        }
+        setOnline(reachable)
+        if (!reachable) {
+          setSessionState({
+            kind: "error",
+            message: "Device is offline. Reconnect to refresh session.",
+          })
+          return
+        }
+        try {
+          const me = await getMobileMe()
+          if (active) {
+            setSessionState({ kind: "authenticated", data: me.data })
+          }
+        } catch (error) {
+          if (!active) {
+            return
+          }
+          if (error instanceof ApiClientError && error.status === 401) {
+            setSessionState({ kind: "unauthenticated", expired: true })
+            return
+          }
+          setSessionState({
+            kind: "error",
+            message: error instanceof Error ? error.message : "Unable to load account context.",
+          })
+        }
+      })
+      return () => {
+        active = false
+      }
+    }, []),
+  )
 
   async function handleCheckHealth() {
-    setHealthState({ kind: "loading" })
+    setHealthLabel("Checking...")
     try {
-      const response = await getApiHealth()
-      setHealthState({ kind: "ok", timestamp: response.data.timestamp })
+      const res = await getApiHealth()
+      setHealthLabel(`OK (${res.data.timestamp})`)
     } catch (error) {
-      setHealthState({
-        kind: "error",
-        message: error instanceof Error ? error.message : "Unable to reach ShipSwift API.",
-      })
+      setHealthLabel(error instanceof Error ? error.message : "Health check failed")
     }
   }
 
-  let healthLabel = "Not checked"
-  if (healthState.kind === "loading") {
-    healthLabel = "Checking /api/v1/health..."
-  } else if (healthState.kind === "ok") {
-    healthLabel = `OK (${healthState.timestamp})`
-  } else if (healthState.kind === "error") {
-    healthLabel = healthState.message
+  async function handleSwitchCompany(companyId: string, companyName: string) {
+    setCompanySwitchFeedback(null)
+    setSwitchingCompanyId(companyId)
+    try {
+      await switchMobileActiveCompany(companyId)
+      await refreshWorkspace()
+      setCompanySwitchFeedback(`Active company switched to ${companyName}.`)
+    } catch (error) {
+      setCompanySwitchFeedback(
+        error instanceof ApiClientError ? error.message : "Unable to switch active company.",
+      )
+    } finally {
+      setSwitchingCompanyId(null)
+    }
   }
 
   return (
@@ -52,36 +133,103 @@ export default function HomeScreen() {
           showsVerticalScrollIndicator={false}
         >
           <Card variant="navy" style={styles.heroCard}>
-            <Badge label="R0 Mobile Scaffold" />
+            <Badge label={online ? "R1 Connected Workspace" : "Offline"} />
             <ThemedText type="title" style={styles.heroTitle}>
               ShipSwift Mobile
             </ThemedText>
             <ThemedText type="small" style={styles.heroSubtitle}>
-              Business shipping workspace companion for quotes, shipment milestones, and account
-              security.
+              Shared Better Auth identity, authenticator 2FA, company selection, and invitation
+              onboarding.
             </ThemedText>
           </Card>
 
           <Card style={styles.infoCard}>
+            <HintRow title="API Host" hint={<ThemedText type="code">{API_BASE_URL}</ThemedText>} />
             <HintRow
-              title="API Base URL"
-              hint={<ThemedText type="code">{API_BASE_URL}</ThemedText>}
+              title="Connectivity"
+              hint={<ThemedText type="small">{online ? "Online" : "Offline"}</ThemedText>}
             />
             <HintRow
-              title="Auth Client"
-              hint={<ThemedText type="small">{authPlaceholder.provider}</ThemedText>}
+              title="API Health"
+              hint={<ThemedText type="small">{healthLabel}</ThemedText>}
             />
-            <HintRow title="Health" hint={<ThemedText type="small">{healthLabel}</ThemedText>} />
           </Card>
 
-          <Button
-            label={healthState.kind === "loading" ? "Checking API Health..." : "Check API Health"}
-            disabled={healthState.kind === "loading"}
-            accessibilityLabel="Check ShipSwift API health"
-            onPress={() => {
-              void handleCheckHealth()
-            }}
-          />
+          {sessionState.kind === "authenticated" ? (
+            <Card style={styles.infoCard}>
+              <ThemedText type="smallBold">{sessionState.data.user.name}</ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {sessionState.data.user.email} · 2FA:{" "}
+                {sessionState.data.user.twoFactorEnabled ? "Enabled" : "Off"}
+              </ThemedText>
+
+              {sessionState.data.assurance.requiresTwoFactorEnrollment ||
+              sessionState.data.assurance.requiresTwoFactorChallenge ? (
+                <View style={styles.banner}>
+                  <ThemedText type="smallBold">Two-factor verification required</ThemedText>
+                  <Button
+                    label="Complete 2FA Verification"
+                    onPress={() => router.push("/account")}
+                  />
+                </View>
+              ) : null}
+
+              {sessionState.data.memberships.length > 0 ? (
+                <View style={styles.companyList}>
+                  <ThemedText type="smallBold">Your companies</ThemedText>
+                  {sessionState.data.memberships.map((membership) => {
+                    const isActive = membership.companyId === sessionState.data.activeCompanyId
+                    const isSwitching = switchingCompanyId === membership.companyId
+                    return (
+                      <Button
+                        key={membership.companyId}
+                        variant={isActive ? "primary" : "outline"}
+                        label={
+                          isSwitching
+                            ? `Switching to ${membership.companyName}...`
+                            : `${membership.companyName}${isActive ? " (Active)" : ""}`
+                        }
+                        onPress={() =>
+                          void handleSwitchCompany(membership.companyId, membership.companyName)
+                        }
+                      />
+                    )
+                  })}
+                  {companySwitchFeedback ? (
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {companySwitchFeedback}
+                    </ThemedText>
+                  ) : null}
+                </View>
+              ) : (
+                <Button label="Start Company Onboarding" onPress={() => router.push("/account")} />
+              )}
+            </Card>
+          ) : (
+            <Card style={styles.infoCard}>
+              <ThemedText type="smallBold">
+                {sessionState.kind === "unauthenticated" && sessionState.expired
+                  ? "Sign in or restore your session"
+                  : sessionState.kind === "error"
+                    ? sessionState.message
+                    : "Checking session..."}
+              </ThemedText>
+              <Button label="Sign In / Manage Account" onPress={() => router.push("/account")} />
+            </Card>
+          )}
+
+          <View style={styles.actions}>
+            <Button
+              label="Refresh Session"
+              variant="secondary"
+              onPress={() => void refreshWorkspace()}
+            />
+            <Button
+              label="Check API Health"
+              variant="outline"
+              onPress={() => void handleCheckHealth()}
+            />
+          </View>
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
@@ -89,31 +237,21 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: "center",
-  },
-  safeArea: {
-    flex: 1,
+  container: { flex: 1 },
+  safeArea: { flex: 1, alignItems: "center" },
+  scrollContent: {
     width: "100%",
     maxWidth: MaxContentWidth,
+    paddingHorizontal: Spacing.four,
+    paddingTop: Spacing.five,
+    paddingBottom: BottomTabInset + Spacing.five,
+    gap: Spacing.four,
   },
-  scrollContent: {
-    paddingHorizontal: Spacing.three,
-    paddingTop: Spacing.four,
-    paddingBottom: BottomTabInset + Spacing.four,
-    gap: Spacing.three,
-  },
-  heroCard: {
-    padding: Spacing.four,
-  },
-  heroTitle: {
-    color: BrandPalette.white,
-  },
-  heroSubtitle: {
-    color: BrandPalette.line,
-  },
-  infoCard: {
-    gap: Spacing.three,
-  },
+  heroCard: { gap: Spacing.two },
+  heroTitle: { color: BrandPalette.white },
+  heroSubtitle: { color: BrandPalette.mutedDark, lineHeight: 20 },
+  infoCard: { gap: Spacing.three },
+  banner: { gap: Spacing.two, paddingTop: Spacing.two },
+  companyList: { gap: Spacing.two, paddingTop: Spacing.two },
+  actions: { gap: Spacing.two },
 })

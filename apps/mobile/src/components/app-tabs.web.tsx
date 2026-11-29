@@ -19,7 +19,10 @@ export default function AppTabs() {
       <TabList asChild>
         <CustomTabList>
           <TabTrigger name="home" href="/" asChild>
-            <TabButton>Home</TabButton>
+            <TabButton>Workspace</TabButton>
+          </TabTrigger>
+          <TabTrigger name="account" href="/account" asChild>
+            <TabButton>Account</TabButton>
           </TabTrigger>
           <TabTrigger name="shipments" href="/shipments" asChild>
             <TabButton>Shipments</TabButton>
@@ -80,12 +83,12 @@ const styles = StyleSheet.create({
   brandText: {
     marginRight: "auto",
   },
-  pressed: {
-    opacity: 0.7,
-  },
   tabButtonView: {
     paddingVertical: Spacing.one,
     paddingHorizontal: Spacing.three,
     borderRadius: Spacing.three,
+  },
+  pressed: {
+    opacity: 0.7,
   },
 })
