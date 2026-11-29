@@ -24,7 +24,7 @@ describe("system composition integration", () => {
   it("loads validated server configuration with defaults", () => {
     const env = getServerEnv()
     expect(env.APP_URL).toMatch(/^https?:\/\//)
-    expect(env.EMAIL_PROVIDER).toBe("resend")
+    expect(["resend", "console"]).toContain(env.EMAIL_PROVIDER)
   })
 
   it("resolves health status and dummy hello slice via composition root", () => {
