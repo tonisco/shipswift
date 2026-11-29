@@ -48,3 +48,7 @@ pnpm-debug.log*
 Thumbs.db
 .vscode
 AGENTS*
+.agents
+.claude
+.windsurf
+skills-lock.json

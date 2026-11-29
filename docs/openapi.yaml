@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ShipSwift API
-  version: 1.0.0
+  version: 1.1.0
   description: >
     Versioned HTTP API for ShipSwift web and Expo mobile clients under /api/v1.
     Authentication endpoints live separately under /api/auth/* via Better Auth.
@@ -11,17 +11,25 @@ info:
 servers:
   - url: https://api.shipswift.example/api/v1
     description: Production API base path (relative /api/v1 in same-origin web)
+security:
+  - sessionCookie: []
 tags:
   - name: System
     description: Service health and readiness checks
+  - name: Public
+    description: Rate-limited public intake endpoints
+  - name: Identity
+    description: Current user profile, preferences, active company, and deletion workflows
+  - name: Companies
+    description: Company settings, billing profiles, memberships, and invitations
+  - name: Operations
+    description: Staff-scoped customer directory, inquiry queue, and audit trail
 paths:
   /health:
     get:
-      tags:
-        - System
+      tags: [System]
       operationId: getHealth
       summary: Liveness check
-      description: Returns process liveness status without external dependency calls.
       security: []
       responses:
         "200":
@@ -44,11 +52,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /ready:
     get:
-      tags:
-        - System
+      tags: [System]
       operationId: getReadiness
       summary: Readiness check
-      description: Verifies PostgreSQL connectivity and worker queue readiness.
       security: []
       responses:
         "200":
@@ -64,73 +70,506 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: One or more required dependencies are unavailable
+          description: Required dependency is unavailable
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /public/inquiries:
+    post:
+      tags: [Public]
+      operationId: submitPublicInquiry
+      summary: Submit public contact inquiry
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, companyName, topic, message]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                companyName: { type: string }
+                topic: { type: string }
+                frequency: { type: string }
+                message: { type: string }
+      responses:
+        "201":
+          description: Inquiry persisted and queued for operations delivery
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /public/deletion-requests:
+    post:
+      tags: [Public]
+      operationId: submitPublicDeletionRequest
+      summary: Submit a web account-deletion request
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                reason: { type: string }
+      responses:
+        "201":
+          description: Deletion request recorded
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /me:
+    get:
+      tags: [Identity]
+      operationId: getMe
+      summary: Return current identity, 2FA assurance state, memberships, and preferences
+      responses:
+        "200":
+          description: Authenticated context
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /me/preferences:
+    patch:
+      tags: [Identity]
+      operationId: updateMePreferences
+      summary: Update notification preferences and timezone
+      responses:
+        "200":
+          description: Updated preferences
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Session lacks required 2FA assurance
+  /me/active-company:
+    post:
+      tags: [Identity]
+      operationId: switchActiveCompany
+      summary: Switch active company membership
+      responses:
+        "200":
+          description: Active company switched
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Non-member or insufficient 2FA assurance
+  /me/deletion-requests:
+    post:
+      tags: [Identity]
+      operationId: requestSelfDeletion
+      summary: Complete reverified account deletion or return sole-admin transfer conflict
+      responses:
+        "200":
+          description: Account deletion completed and sessions revoked
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Reverification failed or missing 2FA assurance
+        "409":
+          description: User is sole administrator of an active company
+  /companies:
+    post:
+      tags: [Companies]
+      operationId: createCompany
+      summary: Create a company during onboarding with caller as administrator
+      responses:
+        "201":
+          description: Company and billing profile created
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Missing 2FA assurance
+  /companies/{companyId}:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Companies]
+      operationId: getCompany
+      summary: Get company settings
+      responses:
+        "200":
+          description: Company details
+        "403":
+          description: Forbidden
+        "404":
+          description: Not found
+    patch:
+      tags: [Companies]
+      operationId: updateCompany
+      summary: Update company settings (company administrator)
+      responses:
+        "200":
+          description: Updated company
+        "403":
+          description: Forbidden
+  /companies/{companyId}/billing-settings:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Companies]
+      operationId: getCompanyBillingSettings
+      summary: Get company billing profile
+      responses:
+        "200":
+          description: Billing profile
+        "403":
+          description: Forbidden
+    patch:
+      tags: [Companies]
+      operationId: updateCompanyBillingSettings
+      summary: Update company billing profile
+      responses:
+        "200":
+          description: Updated billing profile
+        "403":
+          description: Forbidden
+  /companies/{companyId}/members:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Companies]
+      operationId: listCompanyMembers
+      summary: List active company members
+      responses:
+        "200":
+          description: Member list
+        "403":
+          description: Forbidden
+  /companies/{companyId}/members/{memberId}:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: memberId
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Companies]
+      operationId: updateCompanyMemberRole
+      summary: Update a company member role (enforces last-admin invariant)
+      responses:
+        "200":
+          description: Updated member
+        "403":
+          description: Forbidden
+        "409":
+          description: Cannot demote final company administrator
+    delete:
+      tags: [Companies]
+      operationId: removeCompanyMember
+      summary: Remove a member from a company (enforces last-admin invariant)
+      responses:
+        "200":
+          description: Removed member
+        "403":
+          description: Forbidden
+        "409":
+          description: Cannot remove final company administrator
+  /companies/{companyId}/leave:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Companies]
+      operationId: leaveCompany
+      summary: Leave a company cleanly (blocked for sole admin until transferred)
+      responses:
+        "200":
+          description: Left company
+        "409":
+          description: Transfer admin role before leaving
+  /companies/{companyId}/transfer-admin:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Companies]
+      operationId: transferCompanyAdmin
+      summary: Atomically transfer administrator ownership to another active member (requires fresh identity reverification)
+      responses:
+        "200":
+          description: Ownership transferred
+        "403":
+          description: Reauthentication or administrator permission required
+        "409":
+          description: Invalid transfer target
+  /companies/{companyId}/invitations:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Companies]
+      operationId: listCompanyInvitations
+      summary: List company invitations
+      responses:
+        "200":
+          description: Invitations
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags: [Companies]
+      operationId: createCompanyInvitation
+      summary: Invite a user to the company by email
+      responses:
+        "201":
+          description: Invitation created and email dispatched
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /companies/{companyId}/invitations/{invitationId}:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: invitationId
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Companies]
+      operationId: revokeCompanyInvitation
+      summary: Revoke a pending invitation
+      responses:
+        "200":
+          description: Invitation revoked
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pending invitation not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /invitations/preview:
+    get:
+      tags: [Companies]
+      operationId: previewInvitation
+      summary: Preview non-sensitive invitation metadata by token
+      security: []
+      parameters:
+        - in: query
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Invitation summary
+        "404":
+          description: Invitation unavailable
+  /invitations/accept:
+    post:
+      tags: [Companies]
+      operationId: acceptInvitation
+      summary: Accept an invitation (requires verified authenticated identity matching email)
+      responses:
+        "200":
+          description: Invitation accepted
+        "403":
+          description: Email mismatch or unverified session
+        "409":
+          description: Expired or already used
+  /invitations/decline:
+    post:
+      tags: [Companies]
+      operationId: declineInvitation
+      summary: Decline an invitation
+      security: []
+      responses:
+        "200":
+          description: Invitation declined
+        "409":
+          description: Invitation is not pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /customers:
+    get:
+      tags: [Operations]
+      operationId: listCustomers
+      summary: List customers assigned to current operations/finance staff member
+      responses:
+        "200":
+          description: Customer list
+        "403":
+          description: Staff permission and verified 2FA required
+  /customers/{companyId}:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Operations]
+      operationId: getCustomerDetail
+      summary: Inspect assigned customer company details
+      responses:
+        "200":
+          description: Customer details
+        "403":
+          description: Forbidden
+    patch:
+      tags: [Operations]
+      operationId: updateCustomerProfile
+      summary: Update operational profile fields for an assigned customer
+      responses:
+        "200":
+          description: Customer updated
+        "403":
+          description: Forbidden
+  /inquiries:
+    get:
+      tags: [Operations]
+      operationId: listPublicInquiries
+      summary: List public contact inquiries in the staffed operations queue
+      responses:
+        "200":
+          description: Public inquiries
+        "403":
+          description: Operations permission and verified 2FA required
+  /inquiries/{inquiryId}:
+    parameters:
+      - in: path
+        name: inquiryId
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Operations]
+      operationId: updatePublicInquiryStatus
+      summary: Update status and resolution notes on a public inquiry
+      responses:
+        "200":
+          description: Inquiry updated
+        "403":
+          description: Forbidden
+  /activity:
+    get:
+      tags: [Operations]
+      operationId: listActivityLog
+      summary: List scoped immutable audit log entries
+      parameters:
+        - in: query
+          name: companyId
+          required: false
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Audit log entries
+        "403":
+          description: Staff permission and verified 2FA required
+  /webhooks/email:
+    post:
+      tags: [Webhooks]
+      operationId: ingestEmailWebhook
+      summary: Ingest provider email delivery status events idempotently (delivered/bounced/complained)
+      security: []
+      responses:
+        "200":
+          description: Webhook event recorded idempotently
+        "401":
+          description: Invalid webhook signature
+        "403":
+          description: Webhook secret not configured in production
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
   schemas:
     HealthResponse:
       type: object
-      required:
-        - data
+      required: [data]
       properties:
         data:
           type: object
-          required:
-            - status
-            - timestamp
+          required: [status, timestamp]
           properties:
-            status:
-              type: string
-              enum: [ok]
-            timestamp:
-              type: string
-              format: date-time
+            status: { type: string, enum: [ok] }
+            timestamp: { type: string, format: date-time }
     ReadinessResponse:
       type: object
-      required:
-        - data
+      required: [data]
       properties:
         data:
           type: object
-          required:
-            - status
-            - database
-            - timestamp
+          required: [status, database, timestamp]
           properties:
-            status:
-              type: string
-              enum: [ready]
-            database:
-              type: string
-              enum: [connected]
-            timestamp:
-              type: string
-              format: date-time
+            status: { type: string, enum: [ready] }
+            database: { type: string, enum: [connected] }
+            timestamp: { type: string, format: date-time }
     ErrorResponse:
       type: object
-      required:
-        - error
+      required: [error]
       properties:
         error:
           type: object
-          required:
-            - code
-            - message
-            - requestId
+          required: [code, message, requestId]
           properties:
-            code:
-              type: string
-            message:
-              type: string
+            code: { type: string }
+            message: { type: string }
             fieldErrors:
               type: object
               additionalProperties:
                 type: array
-                items:
-                  type: string
-            requestId:
-              type: string
-              format: uuid
+                items: { type: string }
+            requestId: { type: string, format: uuid }
