@@ -208,7 +208,7 @@ export function SignupForm() {
   const nextParam = normalizeSafeNext(searchParams.get("next"))
 
   const [name, setName] = useState("")
-  const [email, setEmail] = useState("")
+  const [email, setEmail] = useState(searchParams.get("email") ?? "")
   const [password, setPassword] = useState("")
   const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -239,7 +239,11 @@ export function SignupForm() {
       const data = response.data as { token?: string | null } | null
       if (data?.token) {
         const destination = await resolvePostAuthDestination(nextParam ?? "/onboarding")
-        router.push(destination)
+        const onboardingTarget =
+          destination === "/onboarding" && nextParam
+            ? `/onboarding?next=${encodeURIComponent(nextParam)}`
+            : destination
+        router.push(onboardingTarget)
         router.refresh()
         return
       }
@@ -630,6 +634,8 @@ export function VerifyEmailView() {
 
 export function OnboardingWizard() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const nextParam = normalizeSafeNext(searchParams.get("next"))
   const [step, setStep] = useState<0 | 1 | 2>(0)
   const [name, setName] = useState("")
   const [country, setCountry] = useState("")
@@ -682,7 +688,7 @@ export function OnboardingWizard() {
           defaultLane: defaultLane.trim() || null,
         }),
       })
-      router.push("/client/settings/company")
+      router.push(nextParam ?? "/client/settings/company")
       router.refresh()
     } catch (err) {
       if (err instanceof WebApiError && err.status === 401) {

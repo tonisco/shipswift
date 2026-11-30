@@ -92,7 +92,7 @@ export function PublicHeader() {
             <span>Sign in</span>
           </Link>
           <Link
-            href="/contact"
+            href="/quote"
             className="inline-flex min-h-11 items-center gap-3 rounded-md bg-orange px-4 py-2.5 text-xs font-bold text-navy-deep transition-colors hover:bg-orange-hover sm:text-sm"
           >
             <span>Plan your shipment</span>
@@ -146,6 +146,13 @@ export function PublicHeader() {
               className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
             >
               About
+            </Link>
+            <Link
+              href="/quote"
+              onClick={() => setMobileOpen(false)}
+              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+            >
+              Request a quote
             </Link>
             <Link
               href="/contact"

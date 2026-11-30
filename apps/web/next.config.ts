@@ -47,6 +47,16 @@ const R1_LEGACY_REDIRECTS = [
   ["/admin-clients.html", "/admin/customers"],
   ["/admin-customer.html", "/admin/customers"],
   ["/admin-activity-log.html", "/admin/activity"],
+  ["/quote.html", "/quote"],
+  ["/client-dashboard.html", "/client/dashboard"],
+  ["/admin-dashboard.html", "/admin/dashboard"],
+  ["/client-quotes.html", "/client/quotes"],
+  ["/client-quote.html", "/client/quotes"],
+  ["/client-new-shipment.html", "/client/shipments/new"],
+  ["/admin-quotes.html", "/admin/quotes"],
+  ["/admin-quote.html", "/admin/quotes"],
+  ["/admin-new-shipment.html", "/admin/shipments/new"],
+  ["/admin-quote-editor.html", "/admin/quotes"],
 ] as const
 
 const nextConfig: NextConfig = {

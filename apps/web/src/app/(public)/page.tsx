@@ -60,10 +60,10 @@ export default function PublicHomePage() {
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-4">
               <Link
-                href="/contact"
+                href="/quote"
                 className="inline-flex min-h-12 items-center gap-3 rounded-md bg-orange px-6 py-3 text-sm font-bold text-navy-deep transition-colors hover:bg-orange-hover"
               >
-                <span>Talk to our team</span>
+                <span>Request a quote</span>
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Link>
               <Link

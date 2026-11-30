@@ -54,14 +54,16 @@ export async function resolvePostAuthDestination(nextParam?: string | null): Pro
         ? `/two-factor-verify?next=${encodeURIComponent(safeNext)}`
         : "/two-factor-verify"
     }
+    if (me.memberships.length === 0 && me.user.staffRole === "none") {
+      return safeNext && safeNext !== "/onboarding"
+        ? `/onboarding?next=${encodeURIComponent(safeNext)}`
+        : "/onboarding"
+    }
     if (safeNext) {
       return safeNext
     }
     if (me.user.staffRole !== "none") {
       return "/admin/customers"
-    }
-    if (me.memberships.length === 0) {
-      return "/onboarding"
     }
     return "/client/settings"
   } catch {

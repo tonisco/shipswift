@@ -71,10 +71,10 @@ export function ServiceLandingView({ config }: { readonly config: ServiceLanding
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link
-              href={`/contact?service=${encodeURIComponent(config.name)}`}
+              href={`/quote?service=${encodeURIComponent(config.name)}`}
               className="inline-flex min-h-12 items-center gap-3 rounded-md bg-orange px-6 py-3 text-sm font-bold text-navy-deep transition-colors hover:bg-orange-hover"
             >
-              <span>Talk to {config.name.toLowerCase()} team</span>
+              <span>Request {config.name.toLowerCase()} quote</span>
               <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
             <Link
