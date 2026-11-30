@@ -81,6 +81,38 @@ enum DeletionRequestStatus {
   completed
 }
 
+enum QuoteRequestStatus {
+  draft
+  submitted
+  in_review
+  quoted
+  accepted
+  expired
+  cancelled
+}
+
+enum QuoteVersionStatus {
+  draft
+  issued
+  superseded
+  accepted
+  expired
+}
+
+enum QuoteChargeCategory {
+  freight
+  handling
+  surcharge
+  additional
+}
+
+enum BookingStatus {
+  awaiting_carrier_confirmation
+  confirmed
+  rejected
+  cancelled
+}
+
 model OutboxEvent {
   id             String       @id @default(uuid()) @db.Uuid
   eventType      String       @map("event_type")
@@ -166,6 +198,10 @@ model User {
   acceptedInvites   CompanyInvitation[]      @relation("AcceptedByUser")
   deletionRequests  AccountDeletionRequest[]
   assignedInquiries PublicInquiry[]          @relation("InquiryAssignee")
+  createdQuotes     QuoteRequest[]           @relation("QuoteCreator")
+  createdVersions   QuoteVersion[]           @relation("QuoteVersionCreator")
+  issuedVersions    QuoteVersion[]           @relation("QuoteVersionIssuer")
+  acceptedQuotes    QuoteAcceptance[]        @relation("QuoteAcceptor")
 
   @@map("user")
 }
@@ -253,6 +289,9 @@ model Company {
   memberships      CompanyMembership[]
   staffAssignments StaffAssignment[]
   invitations      CompanyInvitation[]
+  quoteRequests    QuoteRequest[]
+  quoteAcceptances QuoteAcceptance[]
+  bookings         Booking[]
 
   @@map("companies")
 }
@@ -402,4 +441,156 @@ model RateLimitBucket {
 
   @@index([resetAt])
   @@map("rate_limit_buckets")
+}
+
+model QuoteRequest {
+  id                  String             @id @default(uuid()) @db.Uuid
+  reference           String             @unique
+  companyId           String?            @map("company_id") @db.Uuid
+  createdById         String?            @map("created_by_id")
+  guestName           String?            @map("guest_name")
+  guestEmail          String?            @map("guest_email")
+  guestCompanyName    String?            @map("guest_company_name")
+  claimTokenHash      String?            @unique @map("claim_token_hash")
+  claimTokenExpiresAt DateTime?          @map("claim_token_expires_at")
+  claimedAt           DateTime?          @map("claimed_at")
+  origin              String
+  destination         String
+  service             String
+  preferredDate       DateTime?          @map("preferred_date")
+  status              QuoteRequestStatus @default(draft)
+  submittedAt         DateTime?          @map("submitted_at")
+  acceptedAt          DateTime?          @map("accepted_at")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+  company             Company?           @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  createdBy           User?              @relation("QuoteCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  cargoItems          CargoItem[]
+  routeLegs           RouteLeg[]
+  versions            QuoteVersion[]
+  acceptance          QuoteAcceptance?
+  booking             Booking?
+
+  @@index([companyId, status, createdAt])
+  @@index([status, createdAt])
+  @@map("quote_requests")
+}
+
+model CargoItem {
+  id               String       @id @default(uuid()) @db.Uuid
+  quoteRequestId   String       @map("quote_request_id") @db.Uuid
+  goodsDescription String       @map("goods_description")
+  packageCount     Int          @map("package_count")
+  grossWeightKg    Decimal      @map("gross_weight_kg") @db.Decimal(12, 2)
+  weightUnit       String       @default("kg") @map("weight_unit")
+  lengthCm         Decimal      @map("length_cm") @db.Decimal(10, 2)
+  widthCm          Decimal      @map("width_cm") @db.Decimal(10, 2)
+  heightCm         Decimal      @map("height_cm") @db.Decimal(10, 2)
+  dimensionUnit    String       @default("cm") @map("dimension_unit")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  quoteRequest     QuoteRequest @relation(fields: [quoteRequestId], references: [id], onDelete: Cascade)
+
+  @@index([quoteRequestId])
+  @@map("cargo_items")
+}
+
+model RouteLeg {
+  id             String       @id @default(uuid()) @db.Uuid
+  quoteRequestId String       @map("quote_request_id") @db.Uuid
+  sequence       Int
+  origin         String
+  destination    String
+  service        String
+  notes          String?
+  quoteRequest   QuoteRequest @relation(fields: [quoteRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([quoteRequestId, sequence])
+  @@map("route_legs")
+}
+
+model QuoteVersion {
+  id                        String             @id @default(uuid()) @db.Uuid
+  quoteRequestId            String             @map("quote_request_id") @db.Uuid
+  versionNumber             Int                @map("version_number")
+  status                    QuoteVersionStatus @default(draft)
+  currency                  String             @default("USD")
+  totalAmountMinor          Int                @default(0) @map("total_amount_minor")
+  estimatedCarrierCostMinor Int                @default(0) @map("estimated_carrier_cost_minor")
+  customerNote              String?            @map("customer_note")
+  internalNote              String?            @map("internal_note")
+  validUntil                DateTime           @map("valid_until")
+  createdById               String             @map("created_by_id")
+  issuedById                String?            @map("issued_by_id")
+  issuedAt                  DateTime?          @map("issued_at")
+  supersededAt              DateTime?          @map("superseded_at")
+  createdAt                 DateTime           @default(now()) @map("created_at")
+  updatedAt                 DateTime           @updatedAt @map("updated_at")
+  quoteRequest              QuoteRequest       @relation(fields: [quoteRequestId], references: [id], onDelete: Cascade)
+  createdBy                 User               @relation("QuoteVersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  issuedBy                  User?              @relation("QuoteVersionIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  chargeLines               QuoteChargeLine[]
+  acceptance                QuoteAcceptance?
+
+  @@unique([quoteRequestId, versionNumber])
+  @@index([quoteRequestId, status])
+  @@map("quote_versions")
+}
+
+model QuoteChargeLine {
+  id                 String              @id @default(uuid()) @db.Uuid
+  quoteVersionId     String              @map("quote_version_id") @db.Uuid
+  sortOrder          Int                 @map("sort_order")
+  label              String
+  category           QuoteChargeCategory @default(freight)
+  amountMinor        Int                 @map("amount_minor")
+  estimatedCostMinor Int                 @default(0) @map("estimated_cost_minor")
+  createdAt          DateTime            @default(now()) @map("created_at")
+  quoteVersion       QuoteVersion        @relation(fields: [quoteVersionId], references: [id], onDelete: Cascade)
+
+  @@index([quoteVersionId, sortOrder])
+  @@map("quote_charge_lines")
+}
+
+model QuoteAcceptance {
+  id                         String       @id @default(uuid()) @db.Uuid
+  quoteRequestId             String       @unique @map("quote_request_id") @db.Uuid
+  quoteVersionId             String       @unique @map("quote_version_id") @db.Uuid
+  companyId                  String       @map("company_id") @db.Uuid
+  acceptedById               String       @map("accepted_by_id")
+  acceptedTotalMinor         Int          @map("accepted_total_minor")
+  acceptedEstimatedCostMinor Int          @map("accepted_estimated_cost_minor")
+  currency                   String
+  acceptedAt                 DateTime     @default(now()) @map("accepted_at")
+  quoteRequest               QuoteRequest @relation(fields: [quoteRequestId], references: [id], onDelete: Restrict)
+  quoteVersion               QuoteVersion @relation(fields: [quoteVersionId], references: [id], onDelete: Restrict)
+  company                    Company      @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  acceptedBy                 User         @relation("QuoteAcceptor", fields: [acceptedById], references: [id], onDelete: Restrict)
+  booking                    Booking?
+
+  @@index([companyId, acceptedAt])
+  @@map("quote_acceptances")
+}
+
+model Booking {
+  id                 String          @id @default(uuid()) @db.Uuid
+  reference          String          @unique
+  quoteRequestId     String          @unique @map("quote_request_id") @db.Uuid
+  quoteAcceptanceId  String          @unique @map("quote_acceptance_id") @db.Uuid
+  companyId          String          @map("company_id") @db.Uuid
+  status             BookingStatus   @default(awaiting_carrier_confirmation)
+  service            String
+  origin             String
+  destination        String
+  currency           String
+  agreedSellingMinor Int             @map("agreed_selling_minor")
+  estimatedCostMinor Int             @map("estimated_cost_minor")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  quoteRequest       QuoteRequest    @relation(fields: [quoteRequestId], references: [id], onDelete: Restrict)
+  quoteAcceptance    QuoteAcceptance @relation(fields: [quoteAcceptanceId], references: [id], onDelete: Restrict)
+  company            Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, status, createdAt])
+  @@map("bookings")
 }

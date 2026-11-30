@@ -163,8 +163,114 @@ async function main(): Promise<void> {
     },
   })
 
+  const existingNorthstarQuote = await prisma.quoteRequest.findUnique({
+    where: { reference: "QT-SEED-1001" },
+  })
+  if (!existingNorthstarQuote) {
+    const validUntil = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)
+    await prisma.quoteRequest.create({
+      data: {
+        reference: "QT-SEED-1001",
+        companyId: northstar.id,
+        createdById: northstarAdmin.id,
+        origin: "Shanghai, China",
+        destination: "London, United Kingdom",
+        service: "Ocean freight",
+        status: "quoted",
+        submittedAt: new Date(),
+        cargoItems: {
+          create: {
+            goodsDescription: "Home textiles in export cartons",
+            packageCount: 18,
+            grossWeightKg: 420.5,
+            lengthCm: 60,
+            widthCm: 40,
+            heightCm: 40,
+          },
+        },
+        routeLegs: {
+          create: {
+            sequence: 1,
+            origin: "Shanghai, China",
+            destination: "London, United Kingdom",
+            service: "Ocean freight",
+          },
+        },
+        versions: {
+          create: {
+            versionNumber: 1,
+            status: "issued",
+            currency: "GBP",
+            totalAmountMinor: 184000,
+            estimatedCarrierCostMinor: 142000,
+            customerNote: "Includes port handling and UK customs clearance.",
+            internalNote: "Target margin 22.8% via Bluewater partner schedule.",
+            validUntil,
+            createdById: operatorUser.id,
+            issuedById: operatorUser.id,
+            issuedAt: new Date(),
+            chargeLines: {
+              create: [
+                {
+                  sortOrder: 1,
+                  label: "Ocean freight (LCL consolidation)",
+                  category: "freight",
+                  amountMinor: 145000,
+                  estimatedCostMinor: 118000,
+                },
+                {
+                  sortOrder: 2,
+                  label: "Origin & destination port handling",
+                  category: "handling",
+                  amountMinor: 39000,
+                  estimatedCostMinor: 24000,
+                },
+              ],
+            },
+          },
+        },
+      },
+    })
+  }
+
+  const existingLumenQuote = await prisma.quoteRequest.findUnique({
+    where: { reference: "QT-SEED-2001" },
+  })
+  if (!existingLumenQuote) {
+    await prisma.quoteRequest.create({
+      data: {
+        reference: "QT-SEED-2001",
+        companyId: lumen.id,
+        createdById: lumenAdmin.id,
+        origin: "Ningbo, China",
+        destination: "Lagos, Nigeria",
+        service: "Air freight",
+        status: "submitted",
+        submittedAt: new Date(),
+        cargoItems: {
+          create: {
+            goodsDescription: "Studio lighting hardware",
+            packageCount: 8,
+            grossWeightKg: 145.0,
+            lengthCm: 55,
+            widthCm: 45,
+            heightCm: 35,
+          },
+        },
+        routeLegs: {
+          create: {
+            sequence: 1,
+            origin: "Ningbo, China",
+            destination: "Lagos, Nigeria",
+            service: "Air freight",
+          },
+        },
+      },
+    })
+  }
+
   console.warn(
-    "ShipSwift R0-R1 seed applied cleanly (Northstar Home, Lumen Studio, and scoped operator).",
+    "ShipSwift R0-R2 seed applied cleanly (Northstar Home, Lumen Studio, scoped operator, and synthetic quotes).",
   )
 }
 
