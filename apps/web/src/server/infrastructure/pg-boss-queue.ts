@@ -72,7 +72,7 @@ export class PgBossQueueAdapter implements JobPublisher, JobWorker {
     await this.ensureQueue(queue)
     const destination = this.publishQueues.get(queue)!
     const subscribeTo = (name: string) =>
-      this.boss.work<TData>(name, (jobs) =>
+      this.boss.work<TData>(name, { pollingIntervalSeconds: 0.5 }, (jobs) =>
         handler(jobs.map((job) => ({ id: job.id, data: job.data }))),
       )
     await subscribeTo(queue)

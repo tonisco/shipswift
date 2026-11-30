@@ -195,3 +195,89 @@ export async function handleEmailWebhookEvent(
     payload: input.payload,
   })
 }
+
+export async function processQuoteNotificationOutboxEvent(
+  deps: CommunicationsServiceDeps,
+  event: {
+    readonly eventId: string
+    readonly eventType: string
+    readonly payload: Record<string, unknown>
+  },
+): Promise<void> {
+  const internalMessageId = `quote-${event.eventId}`
+  const reference = typeof event.payload.reference === "string" ? event.payload.reference : "Quote"
+
+  if (event.eventType === "quotes.notify_quote_submitted") {
+    const origin = typeof event.payload.origin === "string" ? event.payload.origin : ""
+    const destination =
+      typeof event.payload.destination === "string" ? event.payload.destination : ""
+    const service = typeof event.payload.service === "string" ? event.payload.service : "Freight"
+    const companyLabel =
+      typeof event.payload.companyLabel === "string" ? event.payload.companyLabel : "Customer"
+
+    await sendTransactionalEmail(deps, {
+      internalMessageId,
+      to: deps.operationsInboxEmail,
+      subject: `[ShipSwift Quote] New request ${reference} from ${companyLabel}`,
+      text: [
+        `A new quote request (${reference}) is ready for operations review.`,
+        `Company: ${companyLabel}`,
+        `Route: ${origin} -> ${destination}`,
+        `Service: ${service}`,
+      ].join("\n"),
+      templateName: "quote_submitted_operations",
+    })
+    return
+  }
+
+  if (event.eventType === "quotes.notify_quote_issued") {
+    const customerEmail =
+      typeof event.payload.customerEmail === "string" ? event.payload.customerEmail : null
+    if (!customerEmail) {
+      return
+    }
+    const versionNumber =
+      typeof event.payload.versionNumber === "number" ? event.payload.versionNumber : 1
+    const currency = typeof event.payload.currency === "string" ? event.payload.currency : "USD"
+    const totalAmountMinor =
+      typeof event.payload.totalAmountMinor === "number" ? event.payload.totalAmountMinor : 0
+    const formattedTotal = `${currency} ${(totalAmountMinor / 100).toFixed(2)}`
+
+    await sendTransactionalEmail(deps, {
+      internalMessageId,
+      to: customerEmail,
+      subject: `Your ShipSwift quote offer ${reference} (v${versionNumber}) is ready`,
+      text: [
+        `Quote ${reference} version ${versionNumber} has been issued.`,
+        `Offered total: ${formattedTotal}`,
+        "Sign in to your ShipSwift workspace to review the itemized charges and accept before expiry.",
+      ].join("\n"),
+      templateName: "quote_issued_customer",
+    })
+    return
+  }
+
+  if (event.eventType === "quotes.notify_quote_accepted") {
+    const quoteReference =
+      typeof event.payload.quoteReference === "string" ? event.payload.quoteReference : reference
+    const bookingReference =
+      typeof event.payload.bookingReference === "string"
+        ? event.payload.bookingReference
+        : "Pending"
+    const currency = typeof event.payload.currency === "string" ? event.payload.currency : "USD"
+    const agreedSellingMinor =
+      typeof event.payload.agreedSellingMinor === "number" ? event.payload.agreedSellingMinor : 0
+
+    await sendTransactionalEmail(deps, {
+      internalMessageId,
+      to: deps.operationsInboxEmail,
+      subject: `[ShipSwift Booking Request] ${bookingReference} from ${quoteReference}`,
+      text: [
+        `Customer accepted quote ${quoteReference}.`,
+        `Booking request ${bookingReference} created with status awaiting_carrier_confirmation.`,
+        `Agreed selling total: ${currency} ${(agreedSellingMinor / 100).toFixed(2)}`,
+      ].join("\n"),
+      templateName: "quote_accepted_operations",
+    })
+  }
+}

@@ -93,10 +93,10 @@ export async function registerOutboxWorker(
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown worker error"
-        options.onJobFailed?.(eventId, message)
         if (eventId) {
           await outboxStore.markFailed(eventId, message).catch(() => undefined)
         }
+        options.onJobFailed?.(eventId, message)
         logger.error("Failed outbox job", {
           operation: WORKER_QUEUES.OUTBOX_DISPATCH,
           jobId: job.id,

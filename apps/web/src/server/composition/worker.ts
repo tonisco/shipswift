@@ -5,8 +5,12 @@ import { PgBossQueueAdapter } from "../infrastructure/pg-boss-queue"
 import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
-import { processInquiryOutboxEmail } from "../modules/communications/application/use-cases"
+import {
+  processInquiryOutboxEmail,
+  processQuoteNotificationOutboxEvent,
+} from "../modules/communications/application/use-cases"
 import { COMMUNICATIONS_EVENT_TYPES } from "../modules/communications/domain/email"
+import { QUOTES_EVENT_TYPES } from "../modules/quotes/domain/quote"
 import { createCommunicationsDeps } from "./communications"
 
 export interface WorkerRuntime {
@@ -64,6 +68,16 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
                   internalMessageId: payload.internalMessageId,
                 })
               }
+            } else if (
+              event.eventType === QUOTES_EVENT_TYPES.NOTIFY_QUOTE_SUBMITTED ||
+              event.eventType === QUOTES_EVENT_TYPES.NOTIFY_QUOTE_ISSUED ||
+              event.eventType === QUOTES_EVENT_TYPES.NOTIFY_QUOTE_ACCEPTED
+            ) {
+              await processQuoteNotificationOutboxEvent(createCommunicationsDeps(), {
+                eventId: event.eventId,
+                eventType: event.eventType,
+                payload: (event.payload as Record<string, unknown>) ?? {},
+              })
             }
           },
         },
