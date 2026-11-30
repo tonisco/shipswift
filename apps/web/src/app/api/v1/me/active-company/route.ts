@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { switchActiveCompanySchema } from "@/contracts/r1"
+import { switchActiveCompanySchema } from "@/contracts/identity"
 import { resolveServerActor } from "@/server/auth/session"
 import { createIdentityRepo } from "@/server/composition/identity"
 import { parseJsonBody, withApiHandler } from "@/server/http/api"

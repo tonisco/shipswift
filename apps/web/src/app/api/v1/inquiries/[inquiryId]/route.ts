@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { updateInquiryStatusSchema } from "@/contracts/r1"
+import { updateInquiryStatusSchema } from "@/contracts/communications"
 import { resolveServerActor } from "@/server/auth/session"
 import { createCommunicationsDeps } from "@/server/composition/communications"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"

@@ -7,7 +7,8 @@ import { useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 import type { z } from "zod"
 
-import { INQUIRY_TOPICS, publicDeletionRequestSchema, publicInquirySchema } from "@/contracts/r1"
+import { INQUIRY_TOPICS, publicInquirySchema } from "@/contracts/communications"
+import { publicDeletionRequestSchema } from "@/contracts/identity"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 
 type InquiryFormValues = z.infer<typeof publicInquirySchema>

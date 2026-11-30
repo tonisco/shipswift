@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { publicInquirySchema } from "@/contracts/r1"
+import { publicInquirySchema } from "@/contracts/communications"
 import { createCommunicationsDeps } from "@/server/composition/communications"
 import { createRateLimiter } from "@/server/composition/identity"
 import { getClientIp, parseJsonBody, withApiHandler } from "@/server/http/api"

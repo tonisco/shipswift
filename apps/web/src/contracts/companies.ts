@@ -1,48 +1,8 @@
 import { z } from "zod"
 
-export const SERVICE_MODES = ["Ocean freight", "Air freight", "Road freight"] as const
+import { SERVICE_MODES } from "./common"
+
 export const COMPANY_MEMBER_ROLES = ["customer_admin", "customer_member"] as const
-export const INQUIRY_TOPICS = [
-  "Planning a shipment",
-  "Ocean freight",
-  "Air freight",
-  "Road freight",
-  "Something else",
-] as const
-
-export const publicInquirySchema = z.object({
-  name: z.string().trim().min(2, "Enter your name.").max(100),
-  email: z.string().trim().email("Enter a valid work email address.").max(150),
-  companyName: z.string().trim().min(2, "Enter your company name.").max(120),
-  topic: z.string().trim().min(2).max(100),
-  frequency: z.string().trim().max(100).optional(),
-  message: z
-    .string()
-    .trim()
-    .min(10, "Share at least 10 characters about your shipment or question.")
-    .max(2000),
-})
-
-export const publicDeletionRequestSchema = z.object({
-  email: z.string().trim().email("Enter the email address for the account.").max(150),
-  reason: z.string().trim().max(500).optional(),
-})
-
-export const updateInquiryStatusSchema = z.object({
-  status: z.enum(["received", "queued", "dispatched", "failed", "resolved"]),
-  resolutionNotes: z.string().trim().max(1000).nullable().optional(),
-})
-
-export const updatePreferencesSchema = z.object({
-  shipmentUpdatesEmail: z.boolean().optional(),
-  billingUpdatesEmail: z.boolean().optional(),
-  marketingOptIn: z.boolean().optional(),
-  timezone: z.string().trim().min(2).max(80).optional(),
-})
-
-export const switchActiveCompanySchema = z.object({
-  companyId: z.string().uuid("Select a valid company."),
-})
 
 export const createCompanySchema = z.object({
   name: z.string().trim().min(2, "Enter your company name.").max(120),
@@ -107,14 +67,6 @@ export const transferAdminSchema = z.object({
 
 export const invitationTokenSchema = z.object({
   token: z.string().trim().min(10, "Invitation token is required.").max(200),
-})
-
-export const selfDeletionSchema = z.object({
-  source: z.enum(["web_settings", "mobile_settings"]).default("web_settings"),
-  confirmEmail: z.string().trim().email("Enter your account email to confirm deletion."),
-  reason: z.string().trim().max(500).nullable().optional(),
-  currentPassword: z.string().min(1).max(200).optional(),
-  totpCode: z.string().trim().min(6).max(16).optional(),
 })
 
 export const updateCustomerSchema = z.object({

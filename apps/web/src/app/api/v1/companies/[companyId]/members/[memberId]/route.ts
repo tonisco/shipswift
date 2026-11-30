@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { updateMemberRoleSchema } from "@/contracts/r1"
+import { updateMemberRoleSchema } from "@/contracts/companies"
 import { resolveServerActor } from "@/server/auth/session"
 import { createIdentityRepo } from "@/server/composition/identity"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"

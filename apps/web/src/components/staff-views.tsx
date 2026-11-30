@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { type FormEvent, useState } from "react"
 
-import { SERVICE_MODES } from "@/contracts/r1"
+import { SERVICE_MODES } from "@/contracts/common"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type { PublicInquiryRecord } from "@/server/modules/communications/domain/email"
 import type {

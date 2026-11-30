@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { publicDeletionRequestSchema } from "@/contracts/r1"
+import { publicDeletionRequestSchema } from "@/contracts/identity"
 import {
   createIdentityRepo,
   createInvitationNotifier,

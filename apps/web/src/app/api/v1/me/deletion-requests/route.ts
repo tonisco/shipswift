@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { selfDeletionSchema } from "@/contracts/r1"
+import { selfDeletionSchema } from "@/contracts/identity"
 import { resolveServerActor } from "@/server/auth/session"
 import {
   createIdentityReauthenticator,

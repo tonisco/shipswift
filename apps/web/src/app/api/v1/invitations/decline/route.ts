@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { invitationTokenSchema } from "@/contracts/r1"
+import { invitationTokenSchema } from "@/contracts/companies"
 import { resolveServerActor } from "@/server/auth/session"
 import { createIdentityRepo } from "@/server/composition/identity"
 import { parseJsonBody, withApiHandler } from "@/server/http/api"

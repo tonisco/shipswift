@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { transferAdminSchema } from "@/contracts/r1"
+import { transferAdminSchema } from "@/contracts/companies"
 import { resolveServerActor } from "@/server/auth/session"
 import { createIdentityReauthenticator, createIdentityRepo } from "@/server/composition/identity"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
