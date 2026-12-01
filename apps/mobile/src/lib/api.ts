@@ -221,3 +221,76 @@ export function requestMobileAccountDeletion(input: {
     }),
   })
 }
+
+export interface MobileQuoteChargeLine {
+  readonly id: string
+  readonly label: string
+  readonly category: string
+  readonly amountMinor: number
+}
+
+export interface MobileQuoteVersion {
+  readonly id: string
+  readonly versionNumber: number
+  readonly status: string
+  readonly currency: string
+  readonly totalAmountMinor: number
+  readonly customerNote: string | null
+  readonly validUntil: string
+  readonly chargeLines: readonly MobileQuoteChargeLine[]
+}
+
+export interface MobileQuote {
+  readonly id: string
+  readonly reference: string
+  readonly companyId: string | null
+  readonly companyName: string | null
+  readonly origin: string
+  readonly destination: string
+  readonly service: string
+  readonly preferredDate: string | null
+  readonly status: string
+  readonly cargoItems: readonly {
+    readonly id: string
+    readonly goodsDescription: string
+    readonly packageCount: number
+    readonly grossWeightKg: number
+    readonly weightUnit: string
+  }[]
+  readonly versions: readonly MobileQuoteVersion[]
+  readonly booking: {
+    readonly id: string
+    readonly reference: string
+    readonly status: string
+    readonly currency: string
+    readonly agreedSellingMinor: number
+  } | null
+}
+
+export function getMobileQuotes(
+  input: {
+    readonly companyId?: string | null
+    readonly cursor?: string | null
+    readonly limit?: number
+  } = {},
+): Promise<{
+  readonly data: readonly MobileQuote[]
+  readonly page: { readonly nextCursor: string | null }
+}> {
+  const query = new URLSearchParams()
+  if (input.companyId) {
+    query.set("companyId", input.companyId)
+  }
+  if (input.limit) {
+    query.set("limit", String(input.limit))
+  }
+  if (input.cursor) {
+    query.set("cursor", input.cursor)
+  }
+  const suffix = query.toString()
+  return apiRequest(suffix ? `/quotes?${suffix}` : "/quotes")
+}
+
+export function getMobileQuoteDetail(quoteId: string): Promise<{ readonly data: MobileQuote }> {
+  return apiRequest(`/quotes/${quoteId}`)
+}
