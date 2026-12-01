@@ -2,6 +2,7 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 
 import { createIdentityRepo } from "@/server/composition/identity"
+import { createQuotesRepo } from "@/server/composition/quotes"
 import {
   getCompanyBillingSettings,
   getCompanyDetails,
@@ -10,6 +11,7 @@ import {
   listCompanyMembers,
 } from "@/server/modules/identity/application/use-cases"
 import { findActiveMembership } from "@/server/modules/identity/domain/access"
+import { getDashboardForActor } from "@/server/modules/quotes/application/use-cases"
 
 import { PortalPageFrame } from "./portal-page-frame"
 import {
@@ -31,6 +33,10 @@ function resolveTargetCompanyId(
   return actor.activeCompanyId ?? actor.memberships[0]?.companyId ?? null
 }
 
+function formatMinorCurrency(currency: string, minor: number): string {
+  return `${currency.toUpperCase()} ${(minor / 100).toFixed(2)}`
+}
+
 export function PortalDashboardPage({ portal }: { readonly portal: "client" | "admin" }) {
   const base = `/${portal}`
   return (
@@ -38,45 +44,135 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
       portal={portal}
       nextPath={`${base}/dashboard`}
       title={portal === "admin" ? "Operations workspace" : "Business workspace"}
-      subtitle="Release 1 account access, company membership, security controls, and inquiry routing."
-      render={(actor) => (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-border bg-white p-6">
-            <h2 className="text-base font-bold text-navy">Active capabilities in Release 1</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Manage company details, team invitations, authenticator two-factor security, and
-              notification preferences. Operational quote pricing, booking confirmation, and invoice
-              settlement workflows unlock in upcoming releases.
-            </p>
-            <div className="mt-5 flex flex-wrap gap-3">
-              <Link
-                href={`${base}/settings`}
-                className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
-              >
-                Open workspace settings
-              </Link>
-              {portal === "admin" ? (
-                <>
+      subtitle={
+        portal === "admin"
+          ? "Assigned customer quotes, commercial offers, bookings awaiting carrier confirmation, and inquiries."
+          : "Active freight quote requests, issued offers, booking requests, and workspace controls."
+      }
+      render={async (actor) => {
+        const summary = await getDashboardForActor(createQuotesRepo(), actor)
+
+        return (
+          <div className="space-y-6">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">Total quotes</p>
+                <p className="mt-1 text-2xl font-bold text-navy">{summary.metrics.totalQuotes}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">Pending review</p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {summary.metrics.pendingReviewQuotes}
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">Issued offers</p>
+                <p className="mt-1 text-2xl font-bold text-navy">{summary.metrics.issuedOffers}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">
+                  Bookings awaiting confirmation
+                </p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {summary.metrics.bookingsAwaitingConfirmation}
+                </p>
+              </div>
+            </div>
+
+            {portal === "admin" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-border bg-white p-5">
+                  <p className="text-xs font-semibold text-muted-foreground">Open inquiries</p>
+                  <p className="mt-1 text-xl font-bold text-navy">
+                    {summary.metrics.openInquiries ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-white p-5">
+                  <p className="text-xs font-semibold text-muted-foreground">Assigned customers</p>
+                  <p className="mt-1 text-xl font-bold text-navy">
+                    {summary.metrics.assignedCustomers ?? 0}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="rounded-xl border border-border bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-navy">Recent quotes & requests</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {summary.activeCompanyName
+                      ? `Workspace scope: ${summary.activeCompanyName}`
+                      : "Operations assigned customer portfolio"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <Link
-                    href="/admin/customers"
+                    href={`${base}/quotes`}
                     className="inline-flex min-h-10 items-center rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
                   >
-                    Assigned customers
+                    All quotes
                   </Link>
                   <Link
-                    href="/admin/activity"
-                    className="inline-flex min-h-10 items-center rounded-md border border-border px-4 py-2 text-xs font-bold text-navy"
+                    href={`${base}/shipments/new`}
+                    className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
                   >
-                    Inquiries & activity log
+                    New quote request
                   </Link>
-                </>
-              ) : null}
-            </div>
-          </div>
+                </div>
+              </div>
 
-          <SettingsIndexCards portal={portal} staffRole={actor.staffRole} />
-        </div>
-      )}
+              {summary.recentQuotes.length === 0 ? (
+                <p className="mt-4 text-sm text-muted-foreground">
+                  No quote requests yet. Create a new quote request to start pricing a lane.
+                </p>
+              ) : (
+                <div className="mt-4 divide-y divide-border">
+                  {summary.recentQuotes.map((quote) => {
+                    const activeOffer =
+                      quote.versions.find((v) => v.status === "issued") ??
+                      quote.versions.find((v) => v.status === "accepted") ??
+                      quote.versions[0]
+
+                    return (
+                      <Link
+                        key={quote.id}
+                        href={`${base}/quotes/${quote.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 py-3 transition-colors hover:bg-slate-50"
+                      >
+                        <div>
+                          <div className="text-sm font-bold text-navy">
+                            {quote.reference} · {quote.origin} → {quote.destination}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {quote.service}
+                            {quote.companyName ? ` · ${quote.companyName}` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs">
+                          {activeOffer ? (
+                            <span className="font-bold text-navy">
+                              {formatMinorCurrency(
+                                activeOffer.currency,
+                                activeOffer.totalAmountMinor,
+                              )}
+                            </span>
+                          ) : null}
+                          <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-navy capitalize">
+                            {quote.status.replace("_", " ")}
+                          </span>
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            <SettingsIndexCards portal={portal} staffRole={actor.staffRole} />
+          </div>
+        )
+      }}
     />
   )
 }

@@ -4,10 +4,12 @@ import {
   Activity,
   Building2,
   CreditCard,
+  FileText,
   Globe,
   LayoutGrid,
   LogOut,
   Menu,
+  PlusCircle,
   Settings,
   Shield,
   SlidersHorizontal,
@@ -69,6 +71,8 @@ export function WorkspaceShell({
 
   const navItems = [
     { href: `${base}/dashboard`, label: "Overview", icon: LayoutGrid },
+    { href: `${base}/quotes`, label: "Quotes", icon: FileText },
+    { href: `${base}/shipments/new`, label: "New request", icon: PlusCircle },
     ...(portal === "admin"
       ? [
           { href: "/admin/customers", label: "Customers", icon: Users },
@@ -257,10 +261,10 @@ export function WorkspaceShell({
               </div>
               <Link
                 href={`${base}/settings/security`}
-                aria-label="Security settings"
                 className="inline-flex size-9 items-center justify-center rounded-full bg-navy text-xs font-bold text-white"
               >
-                {initials}
+                <span aria-hidden="true">{initials}</span>
+                <span className="sr-only">{initials} — Security settings</span>
               </Link>
             </div>
           </div>
