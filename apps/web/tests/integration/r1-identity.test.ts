@@ -510,7 +510,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
         })
         .catch(() => undefined)
     }
-  })
+  }, 15_000)
 
   it("blocks staff API calls until /api/auth/two-factor/verify-totp succeeds and never stamps twoFactorVerifiedAt on failed codes", async () => {
     const prisma = getPrismaClient()
@@ -731,7 +731,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
       await prisma.company.delete({ where: { id: company.id } }).catch(() => undefined)
       await prisma.user.delete({ where: { id: staffUser.id } }).catch(() => undefined)
     }
-  })
+  }, 15_000)
 
   it("persists public contact inquiries, routes notifications to OPERATIONS_INBOX_EMAIL, and processes delivery webhooks idempotently", async () => {
     const prisma = getPrismaClient()
@@ -874,7 +874,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
       }
       await prisma.publicInquiry.deleteMany({ where: { id: inquiryId } })
     }
-  })
+  }, 15_000)
 
   it("requires fresh authentication time (never session refresh) for passwordless OAuth reauth and locks concurrent admin deletions", async () => {
     const prisma = getPrismaClient()

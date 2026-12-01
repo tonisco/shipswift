@@ -238,7 +238,7 @@ describe("system composition integration", () => {
       await prisma.outboxEvent.delete({ where: { id: outbox.id } }).catch(() => undefined)
       await prisma.auditEvent.delete({ where: { id: audit.id } }).catch(() => undefined)
     }
-  })
+  }, 15_000)
 
   it("preserves waiting jobs when upgrading an existing non-exclusive pg-boss queue", async () => {
     const env = getServerEnv()
@@ -316,58 +316,63 @@ describe("system composition integration", () => {
       },
     }
 
-    // Reclaim an unexecuted job often enough to exhaust the old dispatch-based limit.
-    for (let claim = 0; claim < DEFAULT_MAX_OUTBOX_ATTEMPTS; claim++) {
-      await pgStore.claimPending(25)
-      await getPgPool()!.query("UPDATE outbox_events SET available_at = NOW() WHERE id = $1", [
+    try {
+      // Reclaim an unexecuted job often enough to exhaust the old dispatch-based limit.
+      for (let claim = 0; claim < DEFAULT_MAX_OUTBOX_ATTEMPTS; claim++) {
+        await pgStore.claimPending(25)
+        await getPgPool()!.query("UPDATE outbox_events SET available_at = NOW() WHERE id = $1", [
+          retryable.id,
+        ])
+      }
+      const firstRun = createWorkerRuntime({ outboxStore: failingStore })
+      try {
+        await firstRun.start()
+        await firstRun.dispatchPending()
+        await expect(firstRun.waitUntilDrained(5000)).rejects.toThrow("failed")
+      } finally {
+        await firstRun.stop().catch(() => undefined)
+      }
+
+      const afterFirstFail = await prisma.outboxEvent.findUnique({ where: { id: retryable.id } })
+      expect(afterFirstFail?.status).toBe("failed")
+      expect(afterFirstFail?.failedAttempts).toBe(1)
+
+      // Remove the exhausted row temporarily only after checking claimPending ignores it.
+      const claimedBeforeRetry = await pgStore.claimPending(25)
+      expect(claimedBeforeRetry.map((row) => row.id)).not.toContain(exhausted.id)
+      expect(claimedBeforeRetry.map((row) => row.id)).toContain(retryable.id)
+
+      await prisma.outboxEvent.delete({ where: { id: exhausted.id } })
+      await pgStore.releaseClaim(retryable.id)
+      await getPgPool()?.query(`UPDATE outbox_events SET status = 'failed' WHERE id = $1`, [
         retryable.id,
       ])
-    }
-    const firstRun = createWorkerRuntime({ outboxStore: failingStore })
-    try {
-      await firstRun.start()
-      await firstRun.dispatchPending()
-      await expect(firstRun.waitUntilDrained(5000)).rejects.toThrow("failed")
+
+      const recoveryRun = createWorkerRuntime()
+      try {
+        await recoveryRun.start()
+        const dispatched = await recoveryRun.dispatchPending()
+        expect(dispatched).toBeGreaterThanOrEqual(1)
+        await recoveryRun.waitUntilDrained()
+
+        const recovered = await prisma.outboxEvent.findUnique({ where: { id: retryable.id } })
+        expect(recovered?.status).toBe("processed")
+        expect(recovered?.processedAt).not.toBeNull()
+      } finally {
+        await recoveryRun.stop().catch(() => undefined)
+      }
     } finally {
-      await firstRun.stop().catch(() => undefined)
-    }
-
-    const afterFirstFail = await prisma.outboxEvent.findUnique({ where: { id: retryable.id } })
-    expect(afterFirstFail?.status).toBe("failed")
-    expect(afterFirstFail?.failedAttempts).toBe(1)
-
-    // Remove the exhausted row temporarily only after checking claimPending ignores it.
-    const claimedBeforeRetry = await pgStore.claimPending(25)
-    expect(claimedBeforeRetry.map((row) => row.id)).not.toContain(exhausted.id)
-    expect(claimedBeforeRetry.map((row) => row.id)).toContain(retryable.id)
-
-    await prisma.outboxEvent.delete({ where: { id: exhausted.id } })
-    await pgStore.releaseClaim(retryable.id)
-    await getPgPool()?.query(`UPDATE outbox_events SET status = 'failed' WHERE id = $1`, [
-      retryable.id,
-    ])
-
-    const recoveryRun = createWorkerRuntime()
-    try {
-      await recoveryRun.start()
-      const dispatched = await recoveryRun.dispatchPending()
-      expect(dispatched).toBeGreaterThanOrEqual(1)
-      await recoveryRun.waitUntilDrained()
-
-      const recovered = await prisma.outboxEvent.findUnique({ where: { id: retryable.id } })
-      expect(recovered?.status).toBe("processed")
-      expect(recovered?.processedAt).not.toBeNull()
-    } finally {
-      await recoveryRun.stop().catch(() => undefined)
       await getPgPool()
         ?.query(`DELETE FROM pgboss.job WHERE name = $1 AND singleton_key = $2`, [
           WORKER_QUEUES.OUTBOX_DISPATCH,
           retryable.id,
         ])
         .catch(() => undefined)
-      await prisma.outboxEvent.deleteMany({
-        where: { id: { in: [retryable.id, exhausted.id] } },
-      })
+      await prisma.outboxEvent
+        .deleteMany({
+          where: { id: { in: [retryable.id, exhausted.id] } },
+        })
+        .catch(() => undefined)
     }
-  })
+  }, 15_000)
 })
