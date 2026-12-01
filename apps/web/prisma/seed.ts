@@ -269,8 +269,31 @@ async function main(): Promise<void> {
     })
   }
 
+  const seedCarriers = [
+    {
+      name: "Bluewater Freight",
+      service: "Ocean freight",
+      contactEmail: "ocean@shipswift.example",
+    },
+    { name: "Skybridge Cargo", service: "Air freight", contactEmail: "air@shipswift.example" },
+    { name: "Landline Logistics", service: "Road freight", contactEmail: "road@shipswift.example" },
+  ]
+  for (const carrier of seedCarriers) {
+    const existingCarrier = await prisma.carrier.findFirst({ where: { name: carrier.name } })
+    if (!existingCarrier) {
+      await prisma.carrier.create({
+        data: {
+          name: carrier.name,
+          service: carrier.service,
+          contactEmail: carrier.contactEmail,
+          status: "active",
+        },
+      })
+    }
+  }
+
   console.warn(
-    "ShipSwift R0-R2 seed applied cleanly (Northstar Home, Lumen Studio, scoped operator, and synthetic quotes).",
+    "ShipSwift R0-R3 seed applied cleanly (Northstar Home, Lumen Studio, scoped operator, synthetic quotes, and carriers).",
   )
 }
 

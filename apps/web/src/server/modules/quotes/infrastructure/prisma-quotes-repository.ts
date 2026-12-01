@@ -44,7 +44,10 @@ const quoteInclude = {
       chargeLines: { orderBy: { sortOrder: "asc" as const } },
     },
   },
-  booking: true,
+  bookings: {
+    orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+    take: 1,
+  },
 } satisfies Prisma.QuoteRequestInclude
 
 type QuoteRecordWithIncludes = Prisma.QuoteRequestGetPayload<{
@@ -120,16 +123,19 @@ function mapQuote(row: QuoteRecordWithIncludes): QuoteRequestInternal {
       notes: leg.notes,
     })),
     versions: row.versions.map(mapVersion),
-    booking: row.booking
-      ? {
-          id: row.booking.id,
-          reference: row.booking.reference,
-          status: row.booking.status as BookingStatus,
-          currency: row.booking.currency,
-          agreedSellingMinor: row.booking.agreedSellingMinor,
-          createdAt: row.booking.createdAt,
-        }
-      : null,
+    booking: (() => {
+      const latestBooking = row.bookings[0]
+      return latestBooking
+        ? {
+            id: latestBooking.id,
+            reference: latestBooking.reference,
+            status: latestBooking.status as BookingStatus,
+            currency: latestBooking.currency,
+            agreedSellingMinor: latestBooking.agreedSellingMinor,
+            createdAt: latestBooking.createdAt,
+          }
+        : null
+    })(),
   }
 }
 

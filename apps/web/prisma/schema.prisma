@@ -113,6 +113,102 @@ enum BookingStatus {
   cancelled
 }
 
+enum CarrierStatus {
+  active
+  paused
+}
+
+enum ShipmentStatus {
+  booked
+  awaiting_pickup
+  in_transit
+  customs_review
+  delivered
+  cancelled
+  rejected_at_intake
+}
+
+enum ShipmentPartyRole {
+  sender
+  recipient
+  payer
+}
+
+enum PickupStatus {
+  requested
+  scheduled
+  collected
+  missed
+  cancelled
+}
+
+enum DeliveryCondition {
+  received_in_good_condition
+  packaging_issue_noted
+  damage_reported
+  shortage_reported
+}
+
+enum DeliveryOutcome {
+  delivered
+  delivery_exception
+}
+
+enum CargoInvoiceStatus {
+  draft
+  submitted
+  accepted_at_intake
+  rejected_at_intake
+}
+
+enum IntakeCondition {
+  intact
+  damaged
+  shortage
+  discrepancy
+}
+
+enum IntakeOutcome {
+  accepted_at_intake
+  rejected_at_intake
+}
+
+enum BookingChangeType {
+  amendment
+  cancellation
+}
+
+enum BookingChangeStatus {
+  pending_review
+  approved
+  declined
+}
+
+enum NotificationChannel {
+  in_app
+  email
+}
+
+enum NotificationDeliveryStatus {
+  pending
+  sent
+  failed
+}
+
+enum ExceptionType {
+  overdue_carrier_confirmation
+  missed_pickup
+  intake_rejection
+  delivery_exception
+  booking_change_pending
+}
+
+enum ExceptionStatus {
+  open
+  in_progress
+  resolved
+}
+
 model OutboxEvent {
   id             String       @id @default(uuid()) @db.Uuid
   eventType      String       @map("event_type")
@@ -202,6 +298,20 @@ model User {
   createdVersions   QuoteVersion[]           @relation("QuoteVersionCreator")
   issuedVersions    QuoteVersion[]           @relation("QuoteVersionIssuer")
   acceptedQuotes    QuoteAcceptance[]        @relation("QuoteAcceptor")
+  confirmedBookings Booking[]                @relation("BookingConfirmer")
+  rejectedBookings  Booking[]                @relation("BookingRejector")
+  assignedShipments Shipment[]               @relation("ShipmentStaffAssignee")
+  recordedEvents    ShipmentEvent[]          @relation("ShipmentEventRecorder")
+  createdPickups    Pickup[]                 @relation("PickupCreator")
+  updatedPickups    Pickup[]                 @relation("PickupUpdater")
+  recordedDeliveries Delivery[]              @relation("DeliveryRecorder")
+  createdCargoInvoices CargoInvoice[]        @relation("CargoInvoiceCreator")
+  intakeInspections IntakeInspection[]       @relation("IntakeInspector")
+  requestedBookingChanges BookingChangeRequest[] @relation("BookingChangeRequester")
+  decidedBookingChanges   BookingChangeRequest[] @relation("BookingChangeDecider")
+  notifications     Notification[]
+  ownedExceptions   ExceptionItem[]          @relation("ExceptionOwner")
+  resolvedExceptions ExceptionItem[]         @relation("ExceptionResolver")
 
   @@map("user")
 }
@@ -292,6 +402,15 @@ model Company {
   quoteRequests    QuoteRequest[]
   quoteAcceptances QuoteAcceptance[]
   bookings         Booking[]
+  shipments        Shipment[]
+  shipmentParties  ShipmentParty[]
+  pickups          Pickup[]
+  deliveries       Delivery[]
+  cargoInvoices    CargoInvoice[]
+  bookingChanges   BookingChangeRequest[]
+  addresses        Address[]
+  notifications    Notification[]
+  exceptions       ExceptionItem[]
 
   @@map("companies")
 }
@@ -469,7 +588,7 @@ model QuoteRequest {
   routeLegs           RouteLeg[]
   versions            QuoteVersion[]
   acceptance          QuoteAcceptance?
-  booking             Booking?
+  bookings            Booking[]
 
   @@index([companyId, status, createdAt])
   @@index([status, createdAt])
@@ -566,31 +685,362 @@ model QuoteAcceptance {
   quoteVersion               QuoteVersion @relation(fields: [quoteVersionId], references: [id], onDelete: Restrict)
   company                    Company      @relation(fields: [companyId], references: [id], onDelete: Restrict)
   acceptedBy                 User         @relation("QuoteAcceptor", fields: [acceptedById], references: [id], onDelete: Restrict)
-  booking                    Booking?
+  bookings                   Booking[]
 
   @@index([companyId, acceptedAt])
   @@map("quote_acceptances")
 }
 
 model Booking {
-  id                 String          @id @default(uuid()) @db.Uuid
-  reference          String          @unique
-  quoteRequestId     String          @unique @map("quote_request_id") @db.Uuid
-  quoteAcceptanceId  String          @unique @map("quote_acceptance_id") @db.Uuid
-  companyId          String          @map("company_id") @db.Uuid
-  status             BookingStatus   @default(awaiting_carrier_confirmation)
-  service            String
-  origin             String
-  destination        String
-  currency           String
-  agreedSellingMinor Int             @map("agreed_selling_minor")
-  estimatedCostMinor Int             @map("estimated_cost_minor")
-  createdAt          DateTime        @default(now()) @map("created_at")
-  updatedAt          DateTime        @updatedAt @map("updated_at")
-  quoteRequest       QuoteRequest    @relation(fields: [quoteRequestId], references: [id], onDelete: Restrict)
-  quoteAcceptance    QuoteAcceptance @relation(fields: [quoteAcceptanceId], references: [id], onDelete: Restrict)
-  company            Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  id                        String                 @id @default(uuid()) @db.Uuid
+  reference                 String                 @unique
+  quoteRequestId            String                 @map("quote_request_id") @db.Uuid
+  quoteAcceptanceId         String                 @map("quote_acceptance_id") @db.Uuid
+  replacesBookingId         String?                @unique @map("replaces_booking_id") @db.Uuid
+  companyId                 String                 @map("company_id") @db.Uuid
+  carrierId                 String?                @map("carrier_id") @db.Uuid
+  carrierReference          String?                @map("carrier_reference")
+  status                    BookingStatus          @default(awaiting_carrier_confirmation)
+  service                   String
+  origin                    String
+  destination               String
+  currency                  String
+  agreedSellingMinor        Int                    @map("agreed_selling_minor")
+  estimatedCostMinor        Int                    @map("estimated_cost_minor")
+  contactName               String?                @map("contact_name")
+  contactEmail              String?                @map("contact_email")
+  contactPhone              String?                @map("contact_phone")
+  collectionAddressSnapshot Json?                  @map("collection_address_snapshot")
+  deliveryAddressSnapshot   Json?                  @map("delivery_address_snapshot")
+  preferredCollectionDate   DateTime?              @map("preferred_collection_date")
+  handlingInstructions      String?                @map("handling_instructions")
+  confirmedById             String?                @map("confirmed_by_id")
+  confirmedAt               DateTime?              @map("confirmed_at")
+  rejectedById              String?                @map("rejected_by_id")
+  rejectedAt                DateTime?              @map("rejected_at")
+  rejectionReason           String?                @map("rejection_reason")
+  cancelledAt               DateTime?              @map("cancelled_at")
+  createdAt                 DateTime               @default(now()) @map("created_at")
+  updatedAt                 DateTime               @updatedAt @map("updated_at")
+  quoteRequest              QuoteRequest           @relation(fields: [quoteRequestId], references: [id], onDelete: Restrict)
+  quoteAcceptance           QuoteAcceptance        @relation(fields: [quoteAcceptanceId], references: [id], onDelete: Restrict)
+  company                   Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  carrier                   Carrier?               @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+  confirmedBy               User?                  @relation("BookingConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+  rejectedBy                User?                  @relation("BookingRejector", fields: [rejectedById], references: [id], onDelete: SetNull)
+  replacesBooking           Booking?               @relation("BookingReplacement", fields: [replacesBookingId], references: [id], onDelete: SetNull)
+  replacementBooking        Booking?               @relation("BookingReplacement")
+  shipment                  Shipment?
+  cargoInvoices             CargoInvoice[]
+  changeRequests            BookingChangeRequest[]
+  exceptions                ExceptionItem[]
 
   @@index([companyId, status, createdAt])
+  @@index([quoteRequestId])
+  @@index([quoteAcceptanceId])
   @@map("bookings")
+}
+
+model Carrier {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String
+  service      String
+  contactEmail String?       @map("contact_email")
+  status       CarrierStatus @default(active)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  bookings     Booking[]
+  shipments    Shipment[]
+
+  @@index([status, service])
+  @@map("carriers")
+}
+
+model Shipment {
+  id                        String                 @id @default(uuid()) @db.Uuid
+  reference                 String                 @unique
+  bookingId                 String                 @unique @map("booking_id") @db.Uuid
+  companyId                 String                 @map("company_id") @db.Uuid
+  carrierId                 String?                @map("carrier_id") @db.Uuid
+  assignedStaffId           String?                @map("assigned_staff_id")
+  status                    ShipmentStatus         @default(booked)
+  service                   String
+  origin                    String
+  destination               String
+  estimatedArrivalAt        DateTime?              @map("estimated_arrival_at")
+  nextMilestone             String?                @map("next_milestone")
+  collectionAddressSnapshot Json?                  @map("collection_address_snapshot")
+  deliveryAddressSnapshot   Json?                  @map("delivery_address_snapshot")
+  lastMilestoneAt           DateTime?              @map("last_milestone_at")
+  deliveredAt               DateTime?              @map("delivered_at")
+  cancelledAt               DateTime?              @map("cancelled_at")
+  createdAt                 DateTime               @default(now()) @map("created_at")
+  updatedAt                 DateTime               @updatedAt @map("updated_at")
+  booking                   Booking                @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  company                   Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  carrier                   Carrier?               @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+  assignedStaff             User?                  @relation("ShipmentStaffAssignee", fields: [assignedStaffId], references: [id], onDelete: SetNull)
+  parties                   ShipmentParty[]
+  events                    ShipmentEvent[]
+  pickups                   Pickup[]
+  delivery                  Delivery?
+  cargoInvoices             CargoInvoice[]
+  intakeInspections         IntakeInspection[]
+  changeRequests            BookingChangeRequest[]
+  exceptions                ExceptionItem[]
+
+  @@index([companyId, status, createdAt])
+  @@index([status, createdAt])
+  @@map("shipments")
+}
+
+model ShipmentParty {
+  id           String            @id @default(uuid()) @db.Uuid
+  shipmentId   String            @map("shipment_id") @db.Uuid
+  companyId    String            @map("company_id") @db.Uuid
+  role         ShipmentPartyRole
+  active       Boolean           @default(true)
+  assignedById String?           @map("assigned_by_id")
+  revokedAt    DateTime?         @map("revoked_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+  shipment     Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  company      Company           @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@unique([shipmentId, companyId, role])
+  @@index([companyId, active])
+  @@map("shipment_parties")
+}
+
+model ShipmentEvent {
+  id              String         @id @default(uuid()) @db.Uuid
+  shipmentId      String         @map("shipment_id") @db.Uuid
+  status          ShipmentStatus
+  title           String
+  location        String?
+  notes           String?
+  internalNote    String?        @map("internal_note")
+  occurredAt      DateTime       @map("occurred_at")
+  recordedAt      DateTime       @default(now()) @map("recorded_at")
+  recordedById    String?        @map("recorded_by_id")
+  externalEventId String?        @map("external_event_id")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  shipment        Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  recordedBy      User?          @relation("ShipmentEventRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@unique([shipmentId, externalEventId])
+  @@index([shipmentId, occurredAt, recordedAt])
+  @@map("shipment_events")
+}
+
+model Pickup {
+  id              String       @id @default(uuid()) @db.Uuid
+  reference       String       @unique
+  shipmentId      String       @map("shipment_id") @db.Uuid
+  companyId       String       @map("company_id") @db.Uuid
+  scheduledDate   DateTime     @map("scheduled_date")
+  windowLabel     String       @map("window_label")
+  timezone        String       @default("UTC")
+  addressSnapshot Json         @map("address_snapshot")
+  contactName     String       @map("contact_name")
+  contactPhone    String?      @map("contact_phone")
+  instructions    String?
+  status          PickupStatus @default(requested)
+  createdById     String?      @map("created_by_id")
+  updatedById     String?      @map("updated_by_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+  shipment        Shipment     @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  company         Company      @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  createdBy       User?        @relation("PickupCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy       User?        @relation("PickupUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, scheduledDate])
+  @@index([shipmentId, createdAt])
+  @@map("pickups")
+}
+
+model Delivery {
+  id                String            @id @default(uuid()) @db.Uuid
+  shipmentId        String            @unique @map("shipment_id") @db.Uuid
+  companyId         String            @map("company_id") @db.Uuid
+  receivedByName    String            @map("received_by_name")
+  deliveredAt       DateTime          @map("delivered_at")
+  timezone          String            @default("UTC")
+  condition         DeliveryCondition
+  expectedPackages  Int               @map("expected_packages")
+  observedPackages  Int               @map("observed_packages")
+  outcome           DeliveryOutcome
+  evidenceNotes     String?           @map("evidence_notes")
+  evidenceReference String?           @map("evidence_reference")
+  recordedById      String?           @map("recorded_by_id")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+  shipment          Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  company           Company           @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  recordedBy        User?             @relation("DeliveryRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, deliveredAt])
+  @@map("deliveries")
+}
+
+model CargoInvoice {
+  id                  String             @id @default(uuid()) @db.Uuid
+  reference           String             @unique
+  shipmentId          String?            @map("shipment_id") @db.Uuid
+  bookingId           String             @map("booking_id") @db.Uuid
+  companyId           String             @map("company_id") @db.Uuid
+  declaredCartonCount Int                @map("declared_carton_count")
+  goodsSummary        String             @map("goods_summary")
+  declaredValueMinor  Int                @default(0) @map("declared_value_minor")
+  currency            String             @default("USD")
+  status              CargoInvoiceStatus @default(draft)
+  replacesInvoiceId   String?            @unique @map("replaces_invoice_id") @db.Uuid
+  submittedAt         DateTime?          @map("submitted_at")
+  createdById         String?            @map("created_by_id")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+  shipment            Shipment?          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  booking             Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  company             Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  createdBy           User?              @relation("CargoInvoiceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  replacesInvoice     CargoInvoice?      @relation("CargoInvoiceReplacement", fields: [replacesInvoiceId], references: [id], onDelete: SetNull)
+  replacementInvoice  CargoInvoice?      @relation("CargoInvoiceReplacement")
+  intakeInspection    IntakeInspection?
+
+  @@index([shipmentId, createdAt])
+  @@index([bookingId, createdAt])
+  @@index([companyId, status])
+  @@map("cargo_invoices")
+}
+
+model IntakeInspection {
+  id                String          @id @default(uuid()) @db.Uuid
+  cargoInvoiceId    String          @unique @map("cargo_invoice_id") @db.Uuid
+  shipmentId        String          @map("shipment_id") @db.Uuid
+  expectedCartons   Int             @map("expected_cartons")
+  observedCartons   Int             @map("observed_cartons")
+  condition         IntakeCondition
+  outcome           IntakeOutcome
+  reason            String?
+  evidenceNotes     String?         @map("evidence_notes")
+  heldCartonsAction String?         @map("held_cartons_action")
+  inspectorId       String          @map("inspector_id")
+  inspectedAt       DateTime        @default(now()) @map("inspected_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  cargoInvoice      CargoInvoice    @relation(fields: [cargoInvoiceId], references: [id], onDelete: Cascade)
+  shipment          Shipment        @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  inspector         User            @relation("IntakeInspector", fields: [inspectorId], references: [id], onDelete: Restrict)
+
+  @@index([shipmentId, inspectedAt])
+  @@map("intake_inspections")
+}
+
+model BookingChangeRequest {
+  id                   String              @id @default(uuid()) @db.Uuid
+  reference            String              @unique
+  bookingId            String              @map("booking_id") @db.Uuid
+  shipmentId           String?             @map("shipment_id") @db.Uuid
+  companyId            String              @map("company_id") @db.Uuid
+  type                 BookingChangeType
+  status               BookingChangeStatus @default(pending_review)
+  requestedPickupDate  DateTime?           @map("requested_pickup_date")
+  requestedDestination String?             @map("requested_destination")
+  reason               String
+  decisionReason       String?             @map("decision_reason")
+  carrierOutcome       String?             @map("carrier_outcome")
+  requestedById        String              @map("requested_by_id")
+  decidedById          String?             @map("decided_by_id")
+  decidedAt            DateTime?           @map("decided_at")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+  booking              Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  shipment             Shipment?           @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  company              Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  requestedBy          User                @relation("BookingChangeRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  decidedBy            User?               @relation("BookingChangeDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt])
+  @@index([bookingId, status])
+  @@map("booking_change_requests")
+}
+
+model Address {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  label       String
+  companyName String    @map("company_name")
+  contactName String    @map("contact_name")
+  streetLine1 String    @map("street_line1")
+  city        String
+  postalCode  String?   @map("postal_code")
+  country     String
+  phone       String?
+  deletedAt   DateTime? @map("deleted_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, deletedAt, createdAt])
+  @@map("addresses")
+}
+
+model Notification {
+  id           String                 @id @default(uuid()) @db.Uuid
+  userId       String                 @map("user_id")
+  companyId    String?                @map("company_id") @db.Uuid
+  title        String
+  body         String
+  resourceType String                 @map("resource_type")
+  resourceId   String?                @map("resource_id")
+  reference    String?
+  readAt       DateTime?              @map("read_at")
+  createdAt    DateTime               @default(now()) @map("created_at")
+  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company      Company?               @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  deliveries   NotificationDelivery[]
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+model NotificationDelivery {
+  id             String                     @id @default(uuid()) @db.Uuid
+  notificationId String                     @map("notification_id") @db.Uuid
+  channel        NotificationChannel
+  status         NotificationDeliveryStatus @default(pending)
+  externalRef    String?                    @map("external_ref")
+  createdAt      DateTime                   @default(now()) @map("created_at")
+  notification   Notification               @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId])
+  @@map("notification_deliveries")
+}
+
+model ExceptionItem {
+  id                 String          @id @default(uuid()) @db.Uuid
+  companyId          String          @map("company_id") @db.Uuid
+  bookingId          String?         @map("booking_id") @db.Uuid
+  shipmentId         String?         @map("shipment_id") @db.Uuid
+  exceptionType      ExceptionType   @map("exception_type")
+  activeDedupeKey    String?         @unique @map("active_dedupe_key")
+  reason             String
+  status             ExceptionStatus @default(open)
+  ownerStaffId       String?         @map("owner_staff_id")
+  dueAt              DateTime?       @map("due_at")
+  nextAction         String?         @map("next_action")
+  lastCustomerUpdate String?         @map("last_customer_update")
+  resolvedById       String?         @map("resolved_by_id")
+  resolvedAt         DateTime?       @map("resolved_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  company            Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  booking            Booking?        @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  shipment           Shipment?       @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  ownerStaff         User?           @relation("ExceptionOwner", fields: [ownerStaffId], references: [id], onDelete: SetNull)
+  resolvedBy         User?           @relation("ExceptionResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt])
+  @@index([status, dueAt])
+  @@map("exception_items")
 }
