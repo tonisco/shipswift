@@ -24,6 +24,10 @@ tags:
     description: Company settings, billing profiles, memberships, and invitations
   - name: Operations
     description: Staff-scoped customer directory, inquiry queue, and audit trail
+  - name: Quotes
+    description: Guest quote intake, customer quote requests, staff pricing, and idempotent acceptance
+  - name: Webhooks
+    description: Authenticated provider callbacks
 paths:
   /health:
     get:
@@ -529,6 +533,202 @@ paths:
           description: Invalid webhook signature
         "403":
           description: Webhook secret not configured in production
+  /public/quote-requests:
+    post:
+      tags: [Public, Quotes]
+      operationId: submitPublicQuoteRequest
+      summary: Submit a rate-limited guest quote request and receive a single-use claim token
+      security: []
+      responses:
+        "201":
+          description: Quote request submitted
+        "422":
+          description: Invalid route or cargo parameters
+        "429":
+          description: Rate limit exceeded
+  /public/quote-requests/claim:
+    post:
+      tags: [Public, Quotes]
+      operationId: claimPublicQuoteRequest
+      summary: Claim a guest quote request into the authenticated verified user's active company
+      responses:
+        "200":
+          description: Guest quote claimed into active company
+        "403":
+          description: Email verification, 2FA assurance, or company membership required
+        "409":
+          description: Claim token already used or expired
+  /dashboard:
+    get:
+      tags: [Quotes]
+      operationId: getWorkspaceDashboard
+      summary: Get role-shaped workspace summary metrics and recent quotes
+      responses:
+        "200":
+          description: Workspace dashboard summary
+        "401":
+          description: Unauthenticated
+  /quotes:
+    get:
+      tags: [Quotes]
+      operationId: listQuotes
+      summary: List company-scoped or staff-assigned quote requests
+      parameters:
+        - in: query
+          name: companyId
+          required: false
+          schema: { type: string, format: uuid }
+        - in: query
+          name: status
+          required: false
+          schema:
+            type: string
+            enum: [draft, submitted, in_review, quoted, accepted, expired, cancelled]
+        - in: query
+          name: q
+          required: false
+          schema: { type: string }
+        - in: query
+          name: cursor
+          required: false
+          schema: { type: string }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Quote list
+        "403":
+          description: Forbidden
+        "422":
+          description: Invalid filter or pagination cursor
+    post:
+      tags: [Quotes]
+      operationId: createQuoteRequest
+      summary: Create a customer quote request (draft or submitted)
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Idempotent replay returning the existing quote request
+        "201":
+          description: Quote request created
+        "409":
+          description: Idempotency key reused with a different payload
+        "422":
+          description: Validation error
+  /quotes/{quoteId}:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Quotes]
+      operationId: getQuoteDetail
+      summary: Fetch quote details (customer view omits internal carrier costs and staff notes)
+      responses:
+        "200":
+          description: Quote details
+        "403":
+          description: Forbidden
+        "404":
+          description: Quote not found
+    patch:
+      tags: [Quotes]
+      operationId: updateQuoteDraft
+      summary: Edit or submit a customer quote draft (rejected once submitted or quoted)
+      responses:
+        "200":
+          description: Updated quote
+        "409":
+          description: Quote is no longer editable
+  /quotes/{quoteId}/versions:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Quotes, Operations]
+      operationId: createQuoteVersion
+      summary: Create a draft pricing version (operations staff with verified 2FA only)
+      responses:
+        "201":
+          description: Draft version created
+        "403":
+          description: Assigned operations permission and verified 2FA required
+        "409":
+          description: Quote is closed
+  /quotes/{quoteId}/versions/{versionId}:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: versionId
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Quotes, Operations]
+      operationId: updateQuoteVersion
+      summary: Update a draft pricing version (issued versions are immutable)
+      responses:
+        "200":
+          description: Updated draft version
+        "403":
+          description: Forbidden
+        "409":
+          description: Version is immutable
+  /quotes/{quoteId}/versions/{versionId}/issue:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: versionId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Quotes, Operations]
+      operationId: issueQuoteVersion
+      summary: Issue an immutable quote offer version and supersede prior issued versions
+      responses:
+        "200":
+          description: Quote version issued
+        "403":
+          description: Forbidden
+        "409":
+          description: Quote closed or version not draft
+  /quotes/{quoteId}/accept:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: { type: string }
+    post:
+      tags: [Quotes]
+      operationId: acceptQuoteOffer
+      summary: Accept an issued, non-expired quote offer atomically and create one booking request
+      responses:
+        "201":
+          description: Booking request created with status awaiting_carrier_confirmation
+        "200":
+          description: Idempotent replay returning original booking request
+        "403":
+          description: Active company membership required
+        "409":
+          description: Expired, superseded, already accepted, or mismatched idempotency key
 components:
   securitySchemes:
     sessionCookie:

@@ -1,0 +1,124 @@
+legacy_html,next_route,portal_group,release,api_dependency,legacy_query_mapping
+app.html,/app,public,R1,None,None
+index.html,/,public,R1,None,None
+about.html,/about,public,R1,None,None
+services.html,/services,public,R1,None,None
+ocean-freight.html,/ocean-freight,public,R1,None,None
+air-freight.html,/air-freight,public,R1,None,None
+road-freight.html,/road-freight,public,R1,None,None
+shipment-visibility.html,/shipment-visibility,public,R1,None,None
+business-shipping.html,/business-shipping,public,R1,None,None
+platform.html,/platform,public,R1,None,None
+resources.html,/resources,public,R1,None,None
+guide-first-shipment.html,/resources/first-shipment,public,R1,None,None
+guide-choose-freight.html,/resources/choose-freight,public,R1,None,None
+guide-shipping-documents.html,/resources/shipping-documents,public,R1,None,None
+contact.html,/contact,public,R1,POST /api/v1/public/inquiries,None
+quote.html,/quote,public,R2,POST /api/v1/public/quote-requests,?service=<service> -> ?service=<service> (Ocean freight | Air freight | Road freight)
+tracking.html,/tracking,public,R3,POST /api/v1/public/tracking/lookup,?demo=1 -> ignored
+privacy.html,/privacy,public,R1,None,None
+terms.html,/terms,public,R1,None,None
+cookies.html,/cookies,public,R1,None,None
+login.html,/login,account,R1,Better Auth /api/auth/*,None
+signup.html,/signup,account,R1,Better Auth /api/auth/*,None
+forgot-password.html,/forgot-password,account,R1,Better Auth /api/auth/*,None
+reset-password.html,/reset-password,account,R1,Better Auth /api/auth/*,None
+verify-email.html,/verify-email,account,R1,Better Auth /api/auth/*,None
+onboarding.html,/onboarding,account,R1,POST /api/v1/companies,None
+accept-invitation.html,/accept-invitation,account,R1,POST /api/v1/invitations/accept,?invite=<token>&expired=true -> ?invite=<token>
+two-factor-setup.html,/two-factor-setup,account,R1,Better Auth twoFactor,?role=<role> -> session-derived
+two-factor-verify.html,/two-factor-verify,account,R1,Better Auth twoFactor,?role=<role>&mode=<mode> -> session-derived
+recovery-codes.html,/recovery-codes,account,R1,Better Auth twoFactor,?role=<role> -> session-derived
+recovery-code.html,/recovery-code,account,R1,Better Auth twoFactor,?role=<role> -> session-derived
+404.html,/404,error,R1,None,None
+access-denied.html,/access-denied,error,R1,None,None
+session-expired.html,/session-expired,error,R1,None,None
+client-dashboard.html,/client/dashboard,client,R2,GET /api/v1/dashboard,None
+client-settings.html,/client/settings,client,R1,GET /api/v1/me,None
+client-company.html,/client/settings/company,client,R1,GET/PATCH /api/v1/companies/{companyId},None
+client-team.html,/client/settings/team,client,R1,GET /api/v1/companies/{companyId}/members,None
+client-security.html,/client/settings/security,client,R1,Better Auth /api/auth/*,None
+client-preferences.html,/client/settings/preferences,client,R1,PATCH /api/v1/me/preferences,None
+client-billing-settings.html,/client/settings/billing-settings,client,R1,GET/PATCH /api/v1/companies/{companyId}/billing-settings,None
+client-quotes.html,/client/quotes,client,R2,GET /api/v1/quotes,None
+client-quote.html,/client/quotes/{quoteId},client,R2,GET /api/v1/quotes/{quoteId},?id=<recordId> -> {quoteId}
+client-new-shipment.html,/client/shipments/new,client,R2,POST /api/v1/quotes,?type=quote -> ?type=quote (optional quote-request mode)
+client-booking.html,/client/bookings/{bookingId},client,R3,GET /api/v1/bookings/{bookingId},?id=<quoteId|bookingId> -> {bookingId} (lookup via quoteId in prototype)
+client-booking-confirmation.html,/client/bookings/{bookingId}/confirmation,client,R3,GET /api/v1/bookings/{bookingId},?id=<recordId> -> {bookingId}
+client-shipments.html,/client/shipments,client,R3,GET /api/v1/shipments,?q=<query> -> ?q=<query>
+client-shipment.html,/client/shipments/{shipmentId},client,R3,GET /api/v1/shipments/{shipmentId},?id=<recordId> -> {shipmentId}
+client-pickups.html,/client/pickups,client,R3,GET /api/v1/pickups,None
+client-pickup.html,/client/pickups/{pickupId},client,R3,GET /api/v1/pickups/{pickupId},?id=<pickupId> -> {pickupId}; ?id=new -> /client/pickups
+client-delivery.html,/client/shipments/{shipmentId}/delivery,client,R3,GET /api/v1/shipments/{shipmentId}/delivery,?id=<recordId> -> {shipmentId}
+client-booking-requests.html,/client/booking-requests,client,R3,GET /api/v1/booking-requests,None
+client-booking-amendment.html,/client/bookings/{bookingId}/amendment,client,R3,POST /api/v1/bookings/{bookingId}/amendments,?id=<requestId> -> resolve booking-change request to {bookingId}; ?id=new&shipment=<shipmentId> -> /client/booking-requests
+client-booking-cancellation.html,/client/bookings/{bookingId}/cancellation,client,R3,POST /api/v1/bookings/{bookingId}/cancellations,?id=<requestId> -> resolve booking-change request to {bookingId}; ?id=new&shipment=<shipmentId> -> /client/booking-requests
+client-addresses.html,/client/addresses,client,R3,GET/POST /api/v1/addresses,None
+client-notifications.html,/client/notifications,client,R3,GET /api/v1/notifications,None
+client-documents.html,/client/documents,client,R4,GET /api/v1/documents,None
+client-document.html,/client/documents/{documentId},client,R4,GET /api/v1/documents/{documentId},?id=<recordId> -> {documentId}
+client-document-upload.html,/client/documents/upload,client,R4,POST /api/v1/documents/uploads,?id=<shipmentId> -> ?shipmentId=<shipmentId> (optional prefill)
+client-invoices.html,/client/invoices,client,R4,GET /api/v1/invoices,None
+client-invoice.html,/client/invoices/{invoiceId},client,R4,GET /api/v1/invoices/{invoiceId},?id=<recordId> -> {invoiceId}
+client-receipt.html,/client/receipts/{receiptId},client,R4,GET /api/v1/receipts/{receiptId},?id=<paymentId> -> {receiptId} (paymentId in prototype)
+client-support.html,/client/support,client,R4,GET/POST /api/v1/tickets,None
+client-conversation.html,/client/support/{ticketId},client,R4,GET /api/v1/tickets/{ticketId},?id=<ticketId> -> {ticketId}; ?id=new -> /client/support
+client-claims.html,/client/claims,client,R4,GET/POST /api/v1/claims,None
+client-claim.html,/client/claims/{claimId},client,R4,GET /api/v1/claims/{claimId},?id=<claimId> -> {claimId}; ?id=new -> /client/claims
+client-invoice-disputes.html,/client/invoice-disputes,client,R4,GET/POST /api/v1/invoice-disputes,None
+client-invoice-dispute.html,/client/invoice-disputes/{disputeId},client,R4,GET /api/v1/invoice-disputes/{disputeId},?id=<disputeId> -> {disputeId}; ?id=new&invoice=<invoiceId> -> /client/invoice-disputes
+client-payment.html,/client/invoices/{invoiceId}/pay,client,R5,POST /api/v1/invoices/{invoiceId}/checkout,?id=<recordId> -> {invoiceId}
+client-payment-pending.html,/client/payments/{paymentId}/pending,client,R5,GET /api/v1/payments/{paymentId},?id=<recordId> -> {paymentId}
+client-payment-failed.html,/client/payments/{paymentId}/failed,client,R5,GET /api/v1/payments/{paymentId},?id=<recordId> -> {paymentId}
+client-refunds.html,/client/refunds,client,R5,GET/POST /api/v1/refunds,None
+client-refund.html,/client/refunds/{refundId},client,R5,GET /api/v1/refunds/{refundId},?id=<refundId> -> {refundId}; ?id=new&invoice=<invoiceId> -> /client/refunds
+admin-dashboard.html,/admin/dashboard,admin,R2,GET /api/v1/dashboard,None
+admin-settings.html,/admin/settings,admin,R1,GET /api/v1/me,None
+admin-company.html,/admin/settings/company,admin,R1,GET/PATCH /api/v1/companies/{companyId},None
+admin-team.html,/admin/settings/team,admin,R1,GET /api/v1/companies/{companyId}/members,None
+admin-security.html,/admin/settings/security,admin,R1,Better Auth /api/auth/*,None
+admin-preferences.html,/admin/settings/preferences,admin,R1,PATCH /api/v1/me/preferences,None
+admin-billing-settings.html,/admin/settings/billing-settings,admin,R1,GET/PATCH /api/v1/companies/{companyId}/billing-settings,None
+admin-quotes.html,/admin/quotes,admin,R2,GET /api/v1/quotes,None
+admin-quote.html,/admin/quotes/{quoteId},admin,R2,GET /api/v1/quotes/{quoteId},?id=<recordId> -> {quoteId}
+admin-new-shipment.html,/admin/shipments/new,admin,R2,POST /api/v1/quotes,?type=quote -> ?type=quote (optional quote-request mode)
+admin-booking.html,/admin/bookings/{bookingId},admin,R3,GET/PATCH /api/v1/bookings/{bookingId},?id=<quoteId|bookingId> -> {bookingId} (lookup via quoteId in prototype)
+admin-booking-confirmation.html,/admin/bookings/{bookingId}/confirmation,admin,R3,POST /api/v1/bookings/{bookingId}/confirm,?id=<recordId> -> {bookingId}
+admin-shipments.html,/admin/shipments,admin,R3,GET /api/v1/shipments,?q=<query> -> ?q=<query>
+admin-shipment.html,/admin/shipments/{shipmentId},admin,R3,GET /api/v1/shipments/{shipmentId},?id=<recordId> -> {shipmentId}
+admin-pickups.html,/admin/pickups,admin,R3,GET/POST /api/v1/pickups,None
+admin-pickup.html,/admin/pickups/{pickupId},admin,R3,GET/PATCH /api/v1/pickups/{pickupId},?id=<pickupId> -> {pickupId}; ?id=new -> /admin/pickups
+admin-delivery.html,/admin/shipments/{shipmentId}/delivery,admin,R3,POST /api/v1/shipments/{shipmentId}/delivery,?id=<recordId> -> {shipmentId}
+admin-booking-requests.html,/admin/booking-requests,admin,R3,GET /api/v1/booking-requests,None
+admin-booking-amendment.html,/admin/bookings/{bookingId}/amendment,admin,R3,POST /api/v1/booking-requests/{requestId}/decision,?id=<requestId> -> resolve booking-change request to {bookingId}; ?id=new&shipment=<shipmentId> -> /admin/booking-requests
+admin-booking-cancellation.html,/admin/bookings/{bookingId}/cancellation,admin,R3,POST /api/v1/booking-requests/{requestId}/decision,?id=<requestId> -> resolve booking-change request to {bookingId}; ?id=new&shipment=<shipmentId> -> /admin/booking-requests
+admin-addresses.html,/admin/addresses,admin,R3,GET/POST /api/v1/addresses,None
+admin-notifications.html,/admin/notifications,admin,R3,GET /api/v1/notifications,None
+admin-documents.html,/admin/documents,admin,R4,GET /api/v1/documents,None
+admin-document.html,/admin/documents/{documentId},admin,R4,POST /api/v1/documents/{documentId}/review,?id=<recordId> -> {documentId}
+admin-document-upload.html,/admin/documents/upload,admin,R4,POST /api/v1/documents/uploads,?id=<shipmentId> -> ?shipmentId=<shipmentId> (optional prefill)
+admin-invoices.html,/admin/invoices,admin,R4,GET/POST /api/v1/invoices,None
+admin-invoice.html,/admin/invoices/{invoiceId},admin,R4,POST /api/v1/invoices/{invoiceId}/issue,?id=<recordId> -> {invoiceId}
+admin-receipt.html,/admin/receipts/{receiptId},admin,R4,GET /api/v1/receipts/{receiptId},?id=<paymentId> -> {receiptId} (paymentId in prototype)
+admin-support.html,/admin/support,admin,R4,GET /api/v1/tickets,None
+admin-conversation.html,/admin/support/{ticketId},admin,R4,POST /api/v1/tickets/{ticketId}/messages,?id=<ticketId> -> {ticketId}; ?id=new -> /admin/support
+admin-claims.html,/admin/claims,admin,R4,GET /api/v1/claims,None
+admin-claim.html,/admin/claims/{claimId},admin,R4,POST /api/v1/claims/{claimId}/decision,?id=<claimId> -> {claimId}; ?id=new -> /admin/claims
+admin-invoice-disputes.html,/admin/invoice-disputes,admin,R4,GET /api/v1/invoice-disputes,None
+admin-invoice-dispute.html,/admin/invoice-disputes/{disputeId},admin,R4,POST /api/v1/invoice-disputes/{disputeId}/decision,?id=<disputeId> -> {disputeId}; ?id=new&invoice=<invoiceId> -> /admin/invoice-disputes
+admin-payment.html,/admin/invoices/{invoiceId}/pay,admin,R5,POST /api/v1/payments/{paymentId}/reconcile,?id=<recordId> -> {invoiceId}
+admin-payment-pending.html,/admin/payments/{paymentId}/pending,admin,R5,GET /api/v1/payments/{paymentId},?id=<recordId> -> {paymentId}
+admin-payment-failed.html,/admin/payments/{paymentId}/failed,admin,R5,GET /api/v1/payments/{paymentId},?id=<recordId> -> {paymentId}
+admin-refunds.html,/admin/refunds,admin,R5,GET /api/v1/refunds,None
+admin-refund.html,/admin/refunds/{refundId},admin,R5,POST /api/v1/refunds/{refundId}/decision,?id=<refundId> -> {refundId}; ?id=new&invoice=<invoiceId> -> /admin/refunds
+admin-clients.html,/admin/customers,admin-only,R1,GET /api/v1/customers,None
+admin-customer.html,/admin/customers/{companyId},admin-only,R1,GET/PATCH /api/v1/customers/{companyId},?id=<recordId> -> {companyId}
+admin-quote-editor.html,/admin/quotes/{quoteId}/edit,admin-only,R2,POST/PATCH /api/v1/quotes/{quoteId}/versions,?id=<recordId> -> {quoteId}
+admin-shipment-update.html,/admin/shipments/{shipmentId}/update,admin-only,R3,POST /api/v1/shipments/{shipmentId}/events,?id=<recordId> -> {shipmentId}
+admin-activity-log.html,/admin/activity,admin-only,R1,GET /api/v1/activity,None
+admin-carriers.html,/admin/carriers,admin-only,R6,GET/POST /api/v1/carriers,None
+admin-rate-rules.html,/admin/rate-rules,admin-only,R6,GET/POST /api/v1/rate-rules,None
+admin-service-areas.html,/admin/service-areas,admin-only,R6,GET/POST /api/v1/service-areas,None
+admin-reports.html,/admin/reports,admin-only,R6,GET /api/v1/reports/operations,None
+admin-notification-templates.html,/admin/notification-templates,admin-only,R6,GET/PATCH /api/v1/notification-templates,None
+admin-integrations.html,/admin/integrations,admin-only,R6,GET /api/v1/integrations,None
