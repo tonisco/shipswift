@@ -72,6 +72,9 @@ export function PublicHeader() {
           <Link href="/platform" className="transition-colors hover:text-orange-text">
             Platform
           </Link>
+          <Link href="/tracking" className="transition-colors hover:text-orange-text">
+            Track
+          </Link>
           <Link href="/resources" className="transition-colors hover:text-orange-text">
             Resources
           </Link>
@@ -132,6 +135,13 @@ export function PublicHeader() {
               className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
             >
               Platform
+            </Link>
+            <Link
+              href="/tracking"
+              onClick={() => setMobileOpen(false)}
+              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+            >
+              Track shipment
             </Link>
             <Link
               href="/resources"
