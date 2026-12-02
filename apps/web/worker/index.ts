@@ -12,13 +12,18 @@ async function startWorker(): Promise<void> {
   const runtime = createWorkerRuntime()
 
   await runtime.start()
+  const openedExceptions = await runtime.sweepOverdueConfirmations()
   const dispatched = await runtime.dispatchPending()
-  runtime.logWarn("ShipSwift background worker started", { runOnce, dispatched })
+  runtime.logWarn("ShipSwift background worker started", {
+    runOnce,
+    dispatched,
+    openedExceptions,
+  })
 
   if (runOnce) {
     try {
       await runtime.waitUntilDrained()
-      runtime.logWarn("ShipSwift one-shot worker drained outbox", { dispatched })
+      runtime.logWarn("ShipSwift one-shot worker drained outbox", { dispatched, openedExceptions })
     } finally {
       await runtime.stop()
     }
@@ -26,6 +31,12 @@ async function startWorker(): Promise<void> {
   }
 
   const timer = setInterval(() => {
+    void runtime.sweepOverdueConfirmations().catch((error: unknown) => {
+      runtime.logError("Overdue confirmation sweep failed", {
+        operation: "worker.sweep_overdue_confirmations",
+        error: error instanceof Error ? error.message : "Unknown error",
+      })
+    })
     void runtime.dispatchPending().catch((error: unknown) => {
       runtime.logError("Outbox dispatch cycle failed", {
         operation: "worker.dispatch",

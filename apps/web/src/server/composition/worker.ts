@@ -6,16 +6,23 @@ import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
 import {
+  processFulfilmentNotificationOutboxEvent,
   processInquiryOutboxEmail,
   processQuoteNotificationOutboxEvent,
 } from "../modules/communications/application/use-cases"
 import { COMMUNICATIONS_EVENT_TYPES } from "../modules/communications/domain/email"
+import { FULFILMENT_EVENT_TYPES } from "../modules/fulfilment/domain/fulfilment"
+import { detectOverdueCarrierConfirmationsPg } from "../modules/fulfilment/infrastructure/pg-overdue-sweep"
 import { QUOTES_EVENT_TYPES } from "../modules/quotes/domain/quote"
 import { createCommunicationsDeps } from "./communications"
 
 export interface WorkerRuntime {
   start(): Promise<void>
   dispatchPending(): Promise<number>
+  sweepOverdueConfirmations(options?: {
+    readonly olderThanMinutes?: number
+    readonly now?: Date
+  }): Promise<number>
   waitUntilDrained(timeoutMs?: number): Promise<void>
   stop(): Promise<void>
   logWarn: typeof logWarn
@@ -78,6 +85,16 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
                 eventType: event.eventType,
                 payload: (event.payload as Record<string, unknown>) ?? {},
               })
+            } else if (
+              Object.values(FULFILMENT_EVENT_TYPES).includes(
+                event.eventType as (typeof FULFILMENT_EVENT_TYPES)[keyof typeof FULFILMENT_EVENT_TYPES],
+              )
+            ) {
+              await processFulfilmentNotificationOutboxEvent(createCommunicationsDeps(), {
+                eventId: event.eventId,
+                eventType: event.eventType,
+                payload: (event.payload as Record<string, unknown>) ?? {},
+              })
             }
           },
         },
@@ -85,6 +102,11 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
     },
     async dispatchPending(): Promise<number> {
       return dispatchPendingOutboxEvents(outboxStore, queue)
+    },
+    async sweepOverdueConfirmations(
+      options: { readonly olderThanMinutes?: number; readonly now?: Date } = {},
+    ): Promise<number> {
+      return detectOverdueCarrierConfirmationsPg(options)
     },
     async waitUntilDrained(timeoutMs = 10_000): Promise<void> {
       const deadline = Date.now() + timeoutMs

@@ -281,3 +281,100 @@ export async function processQuoteNotificationOutboxEvent(
     })
   }
 }
+
+const FULFILMENT_EMAIL_MESSAGES: Record<
+  string,
+  (payload: Record<string, unknown>) => {
+    readonly subject: string
+    readonly lines: readonly string[]
+    readonly templateName: string
+  }
+> = {
+  "fulfilment.notify_booking_confirmed": (p) => ({
+    subject: `Booking ${String(p.bookingReference ?? "")} confirmed — Shipment ${String(p.shipmentReference ?? "")}`,
+    lines: [
+      `Carrier confirmed booking ${String(p.bookingReference ?? "")}.`,
+      `Shipment reference: ${String(p.shipmentReference ?? "")}`,
+      `Carrier reference: ${String(p.carrierReference ?? "")}`,
+    ],
+    templateName: "booking_confirmed_customer",
+  }),
+  "fulfilment.notify_booking_rejected": (p) => ({
+    subject: `Booking ${String(p.bookingReference ?? "")} could not be confirmed`,
+    lines: [
+      `Booking ${String(p.bookingReference ?? "")} was rejected during carrier confirmation.`,
+      `Reason: ${String(p.reason ?? "See workspace for details.")}`,
+    ],
+    templateName: "booking_rejected_customer",
+  }),
+  "fulfilment.notify_intake_rejected": (p) => ({
+    subject: `Origin intake discrepancy on shipment ${String(p.shipmentReference ?? "")}`,
+    lines: [
+      `Cargo invoice ${String(p.cargoInvoiceReference ?? "")} was rejected at origin intake.`,
+      `Declared cartons: ${String(p.expectedCartons ?? "")} · Observed cartons: ${String(p.observedCartons ?? "")}`,
+      `Reason: ${String(p.reason ?? "See workspace to submit a replacement cargo invoice.")}`,
+    ],
+    templateName: "intake_rejected_customer",
+  }),
+  "fulfilment.notify_shipment_milestone": (p) => ({
+    subject: `Shipment ${String(p.shipmentReference ?? "")} update: ${String(p.title ?? "")}`,
+    lines: [
+      `Shipment ${String(p.shipmentReference ?? "")} reached milestone: ${String(p.title ?? "")}.`,
+      `Status: ${String(p.status ?? "")}`,
+      ...(typeof p.location === "string" && p.location ? [`Location: ${p.location}`] : []),
+    ],
+    templateName: "shipment_milestone_customer",
+  }),
+  "fulfilment.notify_delivery_recorded": (p) => ({
+    subject:
+      p.outcome === "delivered"
+        ? `Shipment ${String(p.shipmentReference ?? "")} delivered`
+        : `Delivery exception on shipment ${String(p.shipmentReference ?? "")}`,
+    lines: [
+      `Received by: ${String(p.receivedByName ?? "")}`,
+      `Observed packages: ${String(p.observedPackages ?? "")} of ${String(p.expectedPackages ?? "")}`,
+      `Condition: ${String(p.condition ?? "")}`,
+    ],
+    templateName: "delivery_recorded_customer",
+  }),
+  "fulfilment.notify_booking_change_decided": (p) => ({
+    subject: `Booking ${String(p.type ?? "change")} ${String(p.decision ?? "")} (${String(p.bookingReference ?? "")})`,
+    lines: [
+      `Request ${String(p.changeRequestReference ?? "")} was ${String(p.decision ?? "")}.`,
+      `Decision reason: ${String(p.decisionReason ?? "")}`,
+      ...(typeof p.carrierOutcome === "string" && p.carrierOutcome
+        ? [`Carrier outcome: ${p.carrierOutcome}`]
+        : []),
+    ],
+    templateName: "booking_change_decided_customer",
+  }),
+}
+
+export async function processFulfilmentNotificationOutboxEvent(
+  deps: CommunicationsServiceDeps,
+  event: {
+    readonly eventId: string
+    readonly eventType: string
+    readonly payload: Record<string, unknown>
+  },
+): Promise<void> {
+  const customerEmail =
+    typeof event.payload.customerEmail === "string" ? event.payload.customerEmail : null
+  if (!customerEmail) {
+    return
+  }
+
+  const templateBuilder = FULFILMENT_EMAIL_MESSAGES[event.eventType]
+  if (!templateBuilder) {
+    return
+  }
+
+  const message = templateBuilder(event.payload)
+  await sendTransactionalEmail(deps, {
+    internalMessageId: `fulfil-${event.eventId}`,
+    to: customerEmail,
+    subject: message.subject,
+    text: message.lines.join("\n"),
+    templateName: message.templateName,
+  })
+}
