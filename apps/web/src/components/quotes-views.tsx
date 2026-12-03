@@ -1024,6 +1024,15 @@ export function QuoteDetailView({
                 . This record is a submitted booking request awaiting operations and carrier
                 confirmation — not an issued carrier confirmation yet.
               </p>
+              <div className="mt-3">
+                <Link
+                  href={`/${portal}/bookings/${quote.booking.id}`}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-navy px-3.5 py-1.5 text-xs font-bold text-white hover:bg-navy-deep"
+                >
+                  <span>Open booking {quote.booking.reference}</span>
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </Link>
+              </div>
             </div>
           ) : null}
 
