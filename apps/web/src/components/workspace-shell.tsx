@@ -2,17 +2,22 @@
 
 import {
   Activity,
+  Bell,
   Building2,
   CreditCard,
+  FileEdit,
   FileText,
   Globe,
   LayoutGrid,
   LogOut,
+  MapPin,
   Menu,
+  Package,
   PlusCircle,
   Settings,
   Shield,
   SlidersHorizontal,
+  Truck,
   Users,
   X,
 } from "lucide-react"
@@ -71,7 +76,12 @@ export function WorkspaceShell({
 
   const navItems = [
     { href: `${base}/dashboard`, label: "Overview", icon: LayoutGrid },
+    { href: `${base}/shipments`, label: "Shipments", icon: Package },
     { href: `${base}/quotes`, label: "Quotes", icon: FileText },
+    { href: `${base}/pickups`, label: "Pickups", icon: Truck },
+    { href: `${base}/booking-requests`, label: "Change requests", icon: FileEdit },
+    { href: `${base}/addresses`, label: "Addresses", icon: MapPin },
+    { href: `${base}/notifications`, label: "Notifications", icon: Bell },
     { href: `${base}/shipments/new`, label: "New request", icon: PlusCircle },
     ...(portal === "admin"
       ? [
@@ -211,7 +221,9 @@ export function WorkspaceShell({
 
   return (
     <div className="bg-surface text-ink min-h-screen lg:grid lg:grid-cols-[242px_1fr]">
-      <aside className="hidden lg:block">{sidebarContent}</aside>
+      <aside aria-label="Workspace sidebar" className="hidden lg:block">
+        {sidebarContent}
+      </aside>
 
       {drawerOpen ? (
         <div

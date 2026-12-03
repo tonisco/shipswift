@@ -1,8 +1,13 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
 
+import { createFulfilmentRepo } from "@/server/composition/fulfilment"
 import { createIdentityRepo } from "@/server/composition/identity"
 import { createQuotesRepo } from "@/server/composition/quotes"
+import {
+  getFulfilmentOverviewForActor,
+  listExceptionsForStaff,
+} from "@/server/modules/fulfilment/application/use-cases"
 import {
   getCompanyBillingSettings,
   getCompanyDetails,
@@ -13,6 +18,7 @@ import {
 import { findActiveMembership } from "@/server/modules/identity/domain/access"
 import { getDashboardForActor } from "@/server/modules/quotes/application/use-cases"
 
+import { AdminExceptionsQueueView } from "./fulfilment-ops-views"
 import { PortalPageFrame } from "./portal-page-frame"
 import {
   BillingSettingsForm,
@@ -50,7 +56,14 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
           : "Active freight quote requests, issued offers, booking requests, and workspace controls."
       }
       render={async (actor) => {
-        const summary = await getDashboardForActor(createQuotesRepo(), actor)
+        const fulfilmentRepo = createFulfilmentRepo()
+        const [summary, fulfilment, exceptionsPage] = await Promise.all([
+          getDashboardForActor(createQuotesRepo(), actor),
+          getFulfilmentOverviewForActor(fulfilmentRepo, actor),
+          portal === "admin" && actor.staffRole === "operations"
+            ? listExceptionsForStaff(fulfilmentRepo, actor, { limit: 10 })
+            : Promise.resolve({ items: [], nextCursor: null }),
+        ])
 
         return (
           <div className="space-y-6">
@@ -60,16 +73,6 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                 <p className="mt-1 text-2xl font-bold text-navy">{summary.metrics.totalQuotes}</p>
               </div>
               <div className="rounded-xl border border-border bg-white p-5">
-                <p className="text-xs font-semibold text-muted-foreground">Pending review</p>
-                <p className="mt-1 text-2xl font-bold text-navy">
-                  {summary.metrics.pendingReviewQuotes}
-                </p>
-              </div>
-              <div className="rounded-xl border border-border bg-white p-5">
-                <p className="text-xs font-semibold text-muted-foreground">Issued offers</p>
-                <p className="mt-1 text-2xl font-bold text-navy">{summary.metrics.issuedOffers}</p>
-              </div>
-              <div className="rounded-xl border border-border bg-white p-5">
                 <p className="text-xs font-semibold text-muted-foreground">
                   Bookings awaiting confirmation
                 </p>
@@ -77,10 +80,18 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                   {summary.metrics.bookingsAwaitingConfirmation}
                 </p>
               </div>
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">Active shipments</p>
+                <p className="mt-1 text-2xl font-bold text-navy">{fulfilment.activeShipments}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-white p-5">
+                <p className="text-xs font-semibold text-muted-foreground">Open pickups</p>
+                <p className="mt-1 text-2xl font-bold text-navy">{fulfilment.openPickups}</p>
+              </div>
             </div>
 
             {portal === "admin" ? (
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <div className="rounded-xl border border-border bg-white p-5">
                   <p className="text-xs font-semibold text-muted-foreground">Open inquiries</p>
                   <p className="mt-1 text-xl font-bold text-navy">
@@ -88,11 +99,81 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                   </p>
                 </div>
                 <div className="rounded-xl border border-border bg-white p-5">
-                  <p className="text-xs font-semibold text-muted-foreground">Assigned customers</p>
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Pending booking changes
+                  </p>
                   <p className="mt-1 text-xl font-bold text-navy">
-                    {summary.metrics.assignedCustomers ?? 0}
+                    {fulfilment.pendingBookingChanges}
                   </p>
                 </div>
+                <div className="rounded-xl border border-border bg-white p-5">
+                  <p className="text-xs font-semibold text-muted-foreground">Open exceptions</p>
+                  <p className="mt-1 text-xl font-bold text-navy">{fulfilment.openExceptions}</p>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="rounded-xl border border-border bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-navy">Recent shipments</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Confirmed bookings, active milestones, and destination handoffs.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    href={`${base}/shipments`}
+                    className="inline-flex min-h-10 items-center rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
+                  >
+                    All shipments
+                  </Link>
+                  <Link
+                    href={`${base}/pickups`}
+                    className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy"
+                  >
+                    Pickups
+                  </Link>
+                </div>
+              </div>
+              {fulfilment.recentShipments.length === 0 ? (
+                <p className="mt-4 text-sm text-muted-foreground">
+                  No confirmed shipments yet. Accept a quote and confirm carrier booking to open a
+                  shipment.
+                </p>
+              ) : (
+                <div className="mt-4 divide-y divide-border">
+                  {fulfilment.recentShipments.map((shipment) => (
+                    <Link
+                      key={shipment.id}
+                      href={`${base}/shipments/${shipment.id}`}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 transition-colors hover:bg-slate-50"
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-navy">
+                          {shipment.reference} · {shipment.origin} → {shipment.destination}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {shipment.service}
+                          {shipment.nextMilestone ? ` · Next: ${shipment.nextMilestone}` : ""}
+                        </div>
+                      </div>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-navy capitalize">
+                        {shipment.status.replaceAll("_", " ")}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {portal === "admin" && actor.staffRole === "operations" ? (
+              <div className="space-y-3">
+                <h2 className="text-base font-bold text-navy">Operations exception queue</h2>
+                <AdminExceptionsQueueView
+                  initialExceptions={exceptionsPage.items}
+                  currentUserId={actor.userId}
+                />
               </div>
             ) : null}
 
