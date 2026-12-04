@@ -75,18 +75,22 @@ export async function isNetworkOnline(): Promise<boolean> {
  * Typed fetch wrapper for ShipSwift /api/v1 endpoints forwarding Better Auth session cookies
  * exclusively to the configured ShipSwift host.
  */
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit & { readonly skipAuthCookie?: boolean } = {},
+): Promise<T> {
+  const { skipAuthCookie, ...fetchInit } = init
   const normalizedPath = path.startsWith("/") ? path : `/${path}`
   const url = `${API_BASE_URL}/api/v1${normalizedPath}`
 
-  const headers = new Headers(init.headers)
+  const headers = new Headers(fetchInit.headers)
   headers.set("Accept", "application/json")
-  if (init.body && !headers.has("Content-Type")) {
+  if (fetchInit.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json")
   }
 
   // Only forward stored session cookies to the configured ShipSwift backend origin.
-  if (url.startsWith(`${API_BASE_URL}/`)) {
+  if (!skipAuthCookie && url.startsWith(`${API_BASE_URL}/`)) {
     const cookie = await authClient.getCookie()
     if (cookie) {
       headers.set("Cookie", cookie)
@@ -94,7 +98,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   const response = await fetch(url, {
-    ...init,
+    ...fetchInit,
     headers,
     credentials: "omit",
   })
@@ -293,4 +297,106 @@ export function getMobileQuotes(
 
 export function getMobileQuoteDetail(quoteId: string): Promise<{ readonly data: MobileQuote }> {
   return apiRequest(`/quotes/${quoteId}`)
+}
+
+export interface MobilePublicMilestone {
+  readonly status: string
+  readonly title: string
+  readonly location: string | null
+  readonly occurredAt: string
+}
+
+export interface MobilePublicTracking {
+  readonly reference: string
+  readonly status: string
+  readonly service: string
+  readonly origin: string
+  readonly destination: string
+  readonly estimatedArrivalAt: string | null
+  readonly lastMilestoneAt: string | null
+  readonly milestones: readonly MobilePublicMilestone[]
+}
+
+export interface MobileShipmentEvent {
+  readonly id: string
+  readonly status: string
+  readonly title: string
+  readonly location: string | null
+  readonly notes: string | null
+  readonly occurredAt: string
+  readonly recordedAt: string
+}
+
+export interface MobileShipment {
+  readonly id: string
+  readonly reference: string
+  readonly bookingId: string
+  readonly bookingReference: string
+  readonly companyId: string
+  readonly companyName: string | null
+  readonly carrierName: string | null
+  readonly carrierReference: string | null
+  readonly status: string
+  readonly service: string
+  readonly origin: string
+  readonly destination: string
+  readonly estimatedArrivalAt: string | null
+  readonly nextMilestone: string | null
+  readonly lastMilestoneAt: string | null
+  readonly deliveredAt: string | null
+  readonly viewerPartyRoles: readonly string[]
+  readonly events: readonly MobileShipmentEvent[]
+  readonly pickups: readonly {
+    readonly id: string
+    readonly reference: string
+    readonly scheduledDate: string
+    readonly windowLabel: string
+    readonly timezone: string
+    readonly status: string
+  }[]
+  readonly delivery: {
+    readonly receivedByName: string
+    readonly deliveredAt: string
+    readonly timezone: string
+    readonly outcome: string
+    readonly condition: string
+    readonly expectedPackages: number
+    readonly observedPackages: number
+  } | null
+}
+
+export function lookupMobilePublicTracking(
+  reference: string,
+): Promise<{ readonly data: MobilePublicTracking }> {
+  return apiRequest("/public/tracking/lookup", {
+    method: "POST",
+    skipAuthCookie: true,
+    body: JSON.stringify({ reference }),
+  })
+}
+
+export function getMobileShipments(
+  input: {
+    readonly cursor?: string | null
+    readonly limit?: number
+  } = {},
+): Promise<{
+  readonly data: readonly MobileShipment[]
+  readonly page: { readonly nextCursor: string | null }
+}> {
+  const query = new URLSearchParams()
+  if (input.limit) {
+    query.set("limit", String(input.limit))
+  }
+  if (input.cursor) {
+    query.set("cursor", input.cursor)
+  }
+  const suffix = query.toString()
+  return apiRequest(suffix ? `/shipments?${suffix}` : "/shipments")
+}
+
+export function getMobileShipmentDetail(
+  shipmentId: string,
+): Promise<{ readonly data: MobileShipment }> {
+  return apiRequest(`/shipments/${shipmentId}`)
 }
