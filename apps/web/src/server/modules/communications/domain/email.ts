@@ -3,6 +3,50 @@ export type EmailDeliveryStatus =
 
 export type InquiryStatus = "received" | "queued" | "dispatched" | "failed" | "resolved"
 
+export type EmailCategory =
+  "transactional_auth" | "inquiry" | "quote" | "shipment_updates" | "billing_updates"
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+}
+
+/**
+ * Renders application-owned HTML email markup from subject and plain-text paragraphs.
+ */
+export function renderTransactionalEmailHtml(input: {
+  readonly subject: string
+  readonly text: string
+}): string {
+  const safeSubject = escapeHtml(input.subject)
+  const paragraphs = input.text
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const lines = block.split("\n").map(escapeHtml).join("<br />")
+      return `<p style="margin:0 0 14px 0;color:#142d40;font-size:14px;line-height:1.6;">${lines}</p>`
+    })
+    .join("")
+
+  return [
+    "<!doctype html>",
+    '<html lang="en">',
+    '<body style="margin:0;padding:24px;background:#f3f6f8;font-family:Arial,sans-serif;">',
+    '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e4e9ed;border-radius:12px;overflow:hidden;">',
+    '<div style="background:#0b2132;padding:18px 24px;color:#ffffff;font-weight:700;font-size:16px;">ShipSwift</div>',
+    `<div style="padding:24px;"><h1 style="margin:0 0 16px 0;color:#102b40;font-size:18px;line-height:1.35;">${safeSubject}</h1>${paragraphs}</div>`,
+    '<div style="padding:14px 24px;background:#f3f6f8;color:#596a78;font-size:12px;">Automated notification from ShipSwift.</div>',
+    "</div>",
+    "</body>",
+    "</html>",
+  ].join("")
+}
+
 export interface EmailMessageInput {
   readonly internalMessageId: string
   readonly to: string

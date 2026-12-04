@@ -36,7 +36,19 @@ export interface CommunicationsRepository {
     inquiryId: string,
     internalMessageId: string,
   ): Promise<PublicInquiryRecord | null>
-  listInquiries(limit: number, status?: InquiryStatus): Promise<readonly PublicInquiryRecord[]>
+  listInquiries(input: {
+    readonly limit: number
+    readonly status?: InquiryStatus
+    readonly cursor?: { readonly createdAt: Date; readonly id: string } | null
+  }): Promise<{
+    readonly items: readonly PublicInquiryRecord[]
+    readonly nextCursor: string | null
+  }>
+  isEmailSuppressed(email: string): Promise<boolean>
+  isCategoryOptedOut(
+    email: string,
+    category: "shipment_updates" | "billing_updates",
+  ): Promise<boolean>
   updateInquiryStatus(
     inquiryId: string,
     input: {

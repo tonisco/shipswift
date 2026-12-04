@@ -2,10 +2,14 @@ import { getServerEnv } from "../config/env"
 import { logWarn } from "../infrastructure/logger"
 import type { EmailSender } from "../modules/communications/application/ports"
 import type { CommunicationsServiceDeps } from "../modules/communications/application/use-cases"
+import type { EmailWebhookEventInput } from "../modules/communications/domain/email"
 import { ConsoleEmailSender } from "../modules/communications/infrastructure/console-email-sender"
 import { PgCommunicationsRepository } from "../modules/communications/infrastructure/pg-communications-repository"
 import { ResendEmailSender } from "../modules/communications/infrastructure/resend-email-sender"
-import { verifyResendWebhookSignature } from "../modules/communications/infrastructure/resend-webhook-verifier"
+import {
+  parseResendWebhookPayload,
+  verifyResendWebhookSignature,
+} from "../modules/communications/infrastructure/resend-webhook-verifier"
 import { AuthorizationError } from "../modules/identity/domain/errors"
 
 function isLocalHostname(appUrl: string): boolean {
@@ -76,4 +80,12 @@ export function verifyEmailWebhookRequest(input: {
       "webhook_secret_missing",
     )
   }
+}
+
+export function verifyAndParseEmailWebhookRequest(input: {
+  readonly rawBody: string
+  readonly headers: Headers
+}): EmailWebhookEventInput {
+  verifyEmailWebhookRequest(input)
+  return parseResendWebhookPayload(input.rawBody, input.headers)
 }

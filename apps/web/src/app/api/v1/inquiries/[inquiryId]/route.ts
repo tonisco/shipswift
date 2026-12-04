@@ -4,8 +4,8 @@ import { updateInquiryStatusSchema } from "@/contracts/communications"
 import { resolveServerActor } from "@/server/auth/session"
 import { createCommunicationsDeps } from "@/server/composition/communications"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
+import { updatePublicInquiryStatusForStaff } from "@/server/modules/communications/application/use-cases"
 import { assertStaffOperationsQueue } from "@/server/modules/identity/domain/access"
-import { NotFoundError } from "@/server/modules/identity/domain/errors"
 
 export async function PATCH(
   request: Request,
@@ -21,17 +21,13 @@ export async function PATCH(
       const staff = assertStaffOperationsQueue(actor)
       const body = await parseJsonBody(request, updateInquiryStatusSchema)
 
-      const updated = await createCommunicationsDeps().repo.updateInquiryStatus(inquiryId, {
+      const updated = await updatePublicInquiryStatusForStaff(createCommunicationsDeps().repo, {
+        inquiryId,
         status: body.status,
-        assignedStaffId: staff.userId,
         resolutionNotes: body.resolutionNotes,
         actorId: staff.userId,
         requestId,
       })
-
-      if (!updated) {
-        throw new NotFoundError("Public inquiry not found.")
-      }
 
       return NextResponse.json({ data: updated }, { status: 200 })
     },

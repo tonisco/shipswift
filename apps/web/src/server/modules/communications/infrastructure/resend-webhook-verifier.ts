@@ -1,8 +1,30 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 
-import { UnauthenticatedError } from "../../identity/domain/errors"
+import { z } from "zod"
+
+import { UnauthenticatedError, ValidationError } from "../../identity/domain/errors"
+import type { EmailWebhookEventInput } from "../domain/email"
 
 const MAX_WEBHOOK_TOLERANCE_SECONDS = 5 * 60
+
+const resendWebhookPayloadSchema = z.object({
+  type: z.string().trim().min(1),
+  created_at: z.string().optional(),
+  data: z
+    .object({
+      email_id: z.string().trim().min(1).optional(),
+      id: z.string().trim().min(1).optional(),
+      reason: z.string().optional(),
+      bounce: z
+        .object({
+          message: z.string().optional(),
+          type: z.string().optional(),
+        })
+        .optional(),
+    })
+    .passthrough()
+    .optional(),
+})
 
 function decodeSvixSecret(secret: string): Buffer {
   const normalized = secret.startsWith("whsec_") ? secret.slice("whsec_".length) : secret
@@ -68,5 +90,38 @@ export function verifyResendWebhookSignature(input: {
       "Webhook signature verification failed.",
       "invalid_webhook_signature",
     )
+  }
+}
+
+export function parseResendWebhookPayload(
+  rawBody: string,
+  headers: Headers,
+): EmailWebhookEventInput {
+  let rawJson: unknown
+  try {
+    rawJson = JSON.parse(rawBody)
+  } catch {
+    throw new ValidationError("Webhook payload must be valid JSON.")
+  }
+
+  const parsed = resendWebhookPayloadSchema.safeParse(rawJson)
+  if (!parsed.success) {
+    throw new ValidationError("Invalid email webhook payload shape.")
+  }
+
+  const payload = parsed.data
+  const svixId = headers.get("svix-id")?.trim()
+  const externalMessageId = payload.data?.email_id ?? payload.data?.id ?? null
+  const externalEventId =
+    svixId || `${payload.type}:${externalMessageId ?? "unknown"}:${payload.created_at ?? "na"}`
+  const reason = payload.data?.bounce?.message ?? payload.data?.reason ?? null
+
+  return {
+    provider: "resend",
+    externalEventId,
+    eventType: payload.type,
+    externalMessageId,
+    reason,
+    payload: rawJson as Record<string, unknown>,
   }
 }

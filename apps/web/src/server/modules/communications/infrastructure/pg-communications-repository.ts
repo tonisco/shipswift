@@ -78,6 +78,46 @@ function mapDelivery(row: EmailDeliveryRow): EmailDeliveryRecord {
   }
 }
 
+function encodeInquiryCursor(createdAt: Date, id: string): string {
+  return Buffer.from(JSON.stringify({ createdAt: createdAt.toISOString(), id }), "utf8").toString(
+    "base64url",
+  )
+}
+
+async function upsertSuppressionForDelivery(
+  client: PoolClient,
+  input: {
+    readonly recipientEmail: string
+    readonly status: EmailDeliveryStatus
+    readonly provider: string
+    readonly sourceEventId: string | null
+    readonly reason: string | null
+  },
+): Promise<void> {
+  if (input.status !== "bounced" && input.status !== "complained") {
+    return
+  }
+  const normalizedEmail = input.recipientEmail.trim().toLowerCase()
+  const reasonText =
+    input.reason ??
+    (input.status === "complained"
+      ? "Recipient marked message as spam/complaint."
+      : "Hard bounce reported by email provider.")
+  await client.query(
+    `
+    INSERT INTO email_suppressions (id, email, reason, provider, source_event_id, updated_at)
+    VALUES ($1::uuid, $2, $3, $4, $5, NOW())
+    ON CONFLICT (email)
+    DO UPDATE SET
+      reason = EXCLUDED.reason,
+      provider = COALESCE(EXCLUDED.provider, email_suppressions.provider),
+      source_event_id = COALESCE(EXCLUDED.source_event_id, email_suppressions.source_event_id),
+      updated_at = NOW()
+    `,
+    [crypto.randomUUID(), normalizedEmail, reasonText, input.provider, input.sourceEventId],
+  )
+}
+
 function isTerminalDeliveryFailure(status: EmailDeliveryStatus): boolean {
   return (
     status === "bounced" ||
@@ -175,21 +215,24 @@ async function reconcileDeferredEmailWebhooks(
   client: PoolClient,
   input: {
     readonly deliveryId: string
+    readonly provider: string
+    readonly recipientEmail: string
     readonly currentStatus: EmailDeliveryStatus
     readonly outboxEventId: string | null
     readonly externalMessageId: string
   },
 ): Promise<EmailDeliveryStatus> {
-  const deferred = await client.query<DeferredWebhookRow>(
+  const deferred = await client.query<DeferredWebhookRow & { external_event_id: string }>(
     `
-    SELECT id, provider, event_type, payload
+    SELECT id, provider, external_event_id, event_type, payload
     FROM webhook_events
     WHERE status = 'received'::"WebhookStatus"
+      AND provider = $2
       AND (payload->'data'->>'email_id' = $1 OR payload->'data'->>'id' = $1)
     ORDER BY received_at ASC
     FOR UPDATE
     `,
-    [input.externalMessageId],
+    [input.externalMessageId, input.provider],
   )
 
   let effectiveStatus = input.currentStatus
@@ -204,6 +247,13 @@ async function reconcileDeferredEmailWebhooks(
         currentStatus: effectiveStatus,
         outboxEventId: input.outboxEventId,
         nextStatus: mappedStatus,
+        reason,
+      })
+      await upsertSuppressionForDelivery(client, {
+        recipientEmail: input.recipientEmail,
+        status: mappedStatus,
+        provider: row.provider,
+        sourceEventId: row.external_event_id,
         reason,
       })
     }
@@ -384,26 +434,83 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
       : null
   }
 
-  async listInquiries(
-    limit: number,
-    status?: InquiryStatus,
-  ): Promise<readonly PublicInquiryRecord[]> {
+  async listInquiries(input: {
+    readonly limit: number
+    readonly status?: InquiryStatus
+    readonly cursor?: { readonly createdAt: Date; readonly id: string } | null
+  }): Promise<{
+    readonly items: readonly PublicInquiryRecord[]
+    readonly nextCursor: string | null
+  }> {
     const pool = getPgPool()
     if (!pool) {
-      return []
+      return { items: [], nextCursor: null }
     }
 
-    const result = status
-      ? await pool.query<PublicInquiryRow>(
-          `SELECT * FROM public_inquiries WHERE status = $1::"InquiryStatus" ORDER BY created_at DESC LIMIT $2`,
-          [status, limit],
-        )
-      : await pool.query<PublicInquiryRow>(
-          `SELECT * FROM public_inquiries ORDER BY created_at DESC LIMIT $1`,
-          [limit],
-        )
+    const params: unknown[] = []
+    const conditions: string[] = []
+    if (input.status) {
+      params.push(input.status)
+      conditions.push(`status = $${params.length}::"InquiryStatus"`)
+    }
+    if (input.cursor) {
+      params.push(input.cursor.createdAt, input.cursor.id)
+      conditions.push(
+        `(created_at < $${params.length - 1} OR (created_at = $${params.length - 1} AND id < $${params.length}::uuid))`,
+      )
+    }
+    params.push(input.limit + 1)
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""
 
-    return result.rows.map(mapInquiry)
+    const result = await pool.query<PublicInquiryRow>(
+      `SELECT * FROM public_inquiries ${whereClause} ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
+      params,
+    )
+
+    const hasMore = result.rows.length > input.limit
+    const pageRows = hasMore ? result.rows.slice(0, input.limit) : result.rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows.map(mapInquiry),
+      nextCursor: hasMore && last ? encodeInquiryCursor(last.created_at, last.id) : null,
+    }
+  }
+
+  async isEmailSuppressed(email: string): Promise<boolean> {
+    const pool = getPgPool()
+    if (!pool) {
+      return false
+    }
+    const result = await pool.query<{ exists: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM email_suppressions WHERE email = $1) AS exists`,
+      [email.trim().toLowerCase()],
+    )
+    return Boolean(result.rows[0]?.exists)
+  }
+
+  async isCategoryOptedOut(
+    email: string,
+    category: "shipment_updates" | "billing_updates",
+  ): Promise<boolean> {
+    const pool = getPgPool()
+    if (!pool) {
+      return false
+    }
+    const column =
+      category === "shipment_updates" ? "up.shipment_updates_email" : "up.billing_updates_email"
+    const result = await pool.query<{ allowed: boolean }>(
+      `
+      SELECT ${column} AS allowed
+      FROM "user" u
+      JOIN user_preferences up ON up.user_id = u.id
+      WHERE LOWER(u.email) = $1
+        AND u.deleted_at IS NULL
+      LIMIT 1
+      `,
+      [email.trim().toLowerCase()],
+    )
+    const row = result.rows[0]
+    return row ? row.allowed === false : false
   }
 
   async updateInquiryStatus(
@@ -519,6 +626,8 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
       if (row.external_message_id) {
         const reconciledStatus = await reconcileDeferredEmailWebhooks(client, {
           deliveryId: row.id,
+          provider: row.provider,
+          recipientEmail: row.recipient_email,
           currentStatus: row.status,
           outboxEventId: row.outbox_event_id,
           externalMessageId: row.external_message_id,
@@ -556,12 +665,14 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
       await acquireExternalMessageLock(client, input.externalMessageId)
       const lockedDelivery = await client.query<{
         id: string
+        provider: string
+        recipient_email: string
         status: EmailDeliveryStatus
         outbox_event_id: string | null
         external_message_id: string | null
       }>(
         `
-        SELECT id, status, outbox_event_id, external_message_id
+        SELECT id, provider, recipient_email, status, outbox_event_id, external_message_id
         FROM email_deliveries
         WHERE internal_message_id = $1
         FOR UPDATE
@@ -616,6 +727,8 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
         if (messageId) {
           effectiveStatus = await reconcileDeferredEmailWebhooks(client, {
             deliveryId: existingDelivery.id,
+            provider: existingDelivery.provider,
+            recipientEmail: existingDelivery.recipient_email,
             currentStatus: effectiveStatus,
             outboxEventId: existingDelivery.outbox_event_id,
             externalMessageId: messageId,
@@ -728,16 +841,18 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
 
       const matchingDeliveries = await client.query<{
         id: string
+        recipient_email: string
         status: EmailDeliveryStatus
         outbox_event_id: string | null
       }>(
         `
-        SELECT id, status, outbox_event_id
+        SELECT id, recipient_email, status, outbox_event_id
         FROM email_deliveries
         WHERE external_message_id = $1
+          AND provider = $2
         FOR UPDATE
         `,
-        [input.externalMessageId],
+        [input.externalMessageId, input.provider],
       )
 
       if (matchingDeliveries.rows.length === 0) {
@@ -753,6 +868,13 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
           currentStatus: row.status,
           outboxEventId: row.outbox_event_id,
           nextStatus: input.deliveryStatus,
+          reason: input.reason,
+        })
+        await upsertSuppressionForDelivery(client, {
+          recipientEmail: row.recipient_email,
+          status: input.deliveryStatus,
+          provider: input.provider,
+          sourceEventId: input.externalEventId,
           reason: input.reason,
         })
       }

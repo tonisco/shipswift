@@ -1,4 +1,6 @@
+import { NotFoundError, ValidationError } from "../../identity/domain/errors"
 import {
+  type EmailCategory,
   type EmailDeliveryStatus,
   type EmailSendResult,
   type EmailWebhookEventInput,
@@ -7,6 +9,8 @@ import {
   normalizeInquiryFields,
   type PublicInquiryRecord,
   redactSensitiveText,
+  renderTransactionalEmailHtml,
+  shouldAdvanceEmailDeliveryStatus,
 } from "../domain/email"
 import type { CommunicationsRepository, EmailSender } from "./ports"
 
@@ -53,10 +57,12 @@ export interface TransactionalEmailInput {
   readonly html?: string
   readonly templateName: string
   readonly internalMessageId?: string
+  readonly category?: EmailCategory
 }
 
 /**
  * Synchronous transactional delivery used for auth links (keeps one-time URLs out of logs/outbox).
+ * Enforces durable email suppression and user notification preferences before provider dispatch.
  */
 export async function sendTransactionalEmail(
   deps: Pick<CommunicationsServiceDeps, "repo" | "emailSender">,
@@ -68,6 +74,34 @@ export async function sendTransactionalEmail(
 }> {
   const internalMessageId = input.internalMessageId ?? `msg-${crypto.randomUUID()}`
   const recipientEmail = input.to.trim().toLowerCase()
+  const html =
+    input.html ?? renderTransactionalEmailHtml({ subject: input.subject, text: input.text })
+
+  const suppressed = await deps.repo.isEmailSuppressed(recipientEmail)
+  const optedOut =
+    !suppressed && (input.category === "shipment_updates" || input.category === "billing_updates")
+      ? await deps.repo.isCategoryOptedOut(recipientEmail, input.category)
+      : false
+
+  if (suppressed || optedOut) {
+    await deps.repo.recordEmailDelivery({
+      internalMessageId,
+      provider: deps.emailSender.provider,
+      providerAccountId: deps.emailSender.providerAccountId,
+      externalMessageId: null,
+      recipientEmail,
+      templateName: input.templateName,
+      status: "suppressed",
+      lastError: suppressed
+        ? "Suppressed due to prior bounce or complaint."
+        : `Recipient opted out of ${input.category} emails.`,
+    })
+    return {
+      internalMessageId,
+      status: "suppressed",
+      externalMessageId: null,
+    }
+  }
 
   try {
     const result = await deps.emailSender.send({
@@ -75,11 +109,11 @@ export async function sendTransactionalEmail(
       to: recipientEmail,
       subject: input.subject,
       text: input.text,
-      html: input.html,
+      html,
       templateName: input.templateName,
     })
 
-    await deps.repo.recordEmailDelivery({
+    const recorded = await deps.repo.recordEmailDelivery({
       internalMessageId,
       provider: result.provider,
       providerAccountId: result.providerAccountId,
@@ -92,7 +126,7 @@ export async function sendTransactionalEmail(
 
     return {
       internalMessageId,
-      status: result.status,
+      status: recorded.status,
       externalMessageId: result.externalMessageId,
     }
   } catch (error) {
@@ -130,20 +164,37 @@ export async function processInquiryOutboxEmail(
     return
   }
 
+  const inboxEmail = deps.operationsInboxEmail.trim().toLowerCase()
+  if (await deps.repo.isEmailSuppressed(inboxEmail)) {
+    await deps.repo.markInquiryDeliveryResult({
+      inquiryId: inquiry.id,
+      deliveryInternalMessageId: payload.internalMessageId,
+      inquiryStatus: "failed",
+      deliveryStatus: "suppressed",
+      externalMessageId: null,
+      errorMessage: "Operations inbox address is suppressed due to prior bounce or complaint.",
+    })
+    return
+  }
+
+  const subject = `[ShipSwift Inquiry] ${inquiry.topic} — ${inquiry.companyName}`
+  const text = [
+    `New inquiry from ${inquiry.name} (${inquiry.email})`,
+    `Company: ${inquiry.companyName}`,
+    `Topic: ${inquiry.topic}`,
+    `Frequency: ${inquiry.frequency ?? "Not specified"}`,
+    "",
+    inquiry.message,
+  ].join("\n")
+
   let result: EmailSendResult
   try {
     result = await deps.emailSender.send({
       internalMessageId: payload.internalMessageId,
-      to: deps.operationsInboxEmail,
-      subject: `[ShipSwift Inquiry] ${inquiry.topic} — ${inquiry.companyName}`,
-      text: [
-        `New inquiry from ${inquiry.name} (${inquiry.email})`,
-        `Company: ${inquiry.companyName}`,
-        `Topic: ${inquiry.topic}`,
-        `Frequency: ${inquiry.frequency ?? "Not specified"}`,
-        "",
-        inquiry.message,
-      ].join("\n"),
+      to: inboxEmail,
+      subject,
+      text,
+      html: renderTransactionalEmailHtml({ subject, text }),
       templateName: "public_inquiry_operations",
     })
   } catch (error) {
@@ -172,12 +223,71 @@ export async function processInquiryOutboxEmail(
   })
 }
 
+function decodeInquiryCursor(rawCursor: string): { readonly createdAt: Date; readonly id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(rawCursor, "base64url").toString("utf8")) as {
+      createdAt?: string
+      id?: string
+    }
+    if (!parsed || typeof parsed.createdAt !== "string" || typeof parsed.id !== "string") {
+      throw new Error("Invalid cursor structure")
+    }
+    const createdAt = new Date(parsed.createdAt)
+    if (Number.isNaN(createdAt.getTime()) || parsed.id.length === 0) {
+      throw new Error("Invalid cursor date")
+    }
+    return { createdAt, id: parsed.id }
+  } catch {
+    throw new ValidationError("Invalid pagination cursor.")
+  }
+}
+
 export async function listPublicInquiries(
   repo: CommunicationsRepository,
-  limit = 50,
-  status?: InquiryStatus,
-): Promise<readonly PublicInquiryRecord[]> {
-  return repo.listInquiries(Math.min(Math.max(limit, 1), 100), status)
+  options:
+    | number
+    | {
+        readonly limit?: number
+        readonly status?: InquiryStatus
+        readonly cursor?: string | null
+      } = {},
+  legacyStatus?: InquiryStatus,
+): Promise<{
+  readonly items: readonly PublicInquiryRecord[]
+  readonly nextCursor: string | null
+}> {
+  const normalized =
+    typeof options === "number" ? { limit: options, status: legacyStatus, cursor: null } : options
+  const limit = Math.min(Math.max(normalized.limit ?? 50, 1), 100)
+  const cursor = normalized.cursor ? decodeInquiryCursor(normalized.cursor) : null
+  return repo.listInquiries({
+    limit,
+    status: normalized.status,
+    cursor,
+  })
+}
+
+export async function updatePublicInquiryStatusForStaff(
+  repo: CommunicationsRepository,
+  input: {
+    readonly inquiryId: string
+    readonly status: InquiryStatus
+    readonly resolutionNotes?: string | null
+    readonly actorId: string
+    readonly requestId: string
+  },
+): Promise<PublicInquiryRecord> {
+  const updated = await repo.updateInquiryStatus(input.inquiryId, {
+    status: input.status,
+    assignedStaffId: input.actorId,
+    resolutionNotes: input.resolutionNotes,
+    actorId: input.actorId,
+    requestId: input.requestId,
+  })
+  if (!updated) {
+    throw new NotFoundError("Public inquiry not found.")
+  }
+  return updated
 }
 
 export async function handleEmailWebhookEvent(
@@ -226,6 +336,7 @@ export async function processQuoteNotificationOutboxEvent(
         `Service: ${service}`,
       ].join("\n"),
       templateName: "quote_submitted_operations",
+      category: "quote",
     })
     return
   }
@@ -253,6 +364,7 @@ export async function processQuoteNotificationOutboxEvent(
         "Sign in to your ShipSwift workspace to review the itemized charges and accept before expiry.",
       ].join("\n"),
       templateName: "quote_issued_customer",
+      category: "quote",
     })
     return
   }
@@ -278,6 +390,7 @@ export async function processQuoteNotificationOutboxEvent(
         `Agreed selling total: ${currency} ${(agreedSellingMinor / 100).toFixed(2)}`,
       ].join("\n"),
       templateName: "quote_accepted_operations",
+      category: "quote",
     })
   }
 }
@@ -376,5 +489,8 @@ export async function processFulfilmentNotificationOutboxEvent(
     subject: message.subject,
     text: message.lines.join("\n"),
     templateName: message.templateName,
+    category: "shipment_updates",
   })
 }
+
+export { shouldAdvanceEmailDeliveryStatus }
