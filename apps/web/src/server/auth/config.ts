@@ -9,6 +9,7 @@ import { createCommunicationsDeps } from "../composition/communications"
 import { getServerEnv } from "../config/env"
 import { getPrismaClient } from "../infrastructure/prisma"
 import { sendTransactionalEmail } from "../modules/communications/application/use-cases"
+import { getOrRefreshAppleClientSecret } from "./apple-secret"
 
 function parseTrustedOrigins(raw: string, appUrl: string): string[] {
   const entries = raw
@@ -21,7 +22,7 @@ function parseTrustedOrigins(raw: string, appUrl: string): string[] {
   return entries
 }
 
-function buildAuthInstance() {
+function buildAuthInstance(appleSecretToken: string | null) {
   const env = getServerEnv()
   const prisma = getPrismaClient()
   const communications = createCommunicationsDeps()
@@ -58,11 +59,11 @@ function buildAuthInstance() {
     }
   }
 
-  if (env.APPLE_CLIENT_ID && env.APPLE_CLIENT_SECRET) {
+  if (env.APPLE_CLIENT_ID && appleSecretToken) {
     socialProviders.apple = {
       clientId: env.APPLE_CLIENT_ID,
-      clientSecret: env.APPLE_CLIENT_SECRET,
-      appBundleIdentifier: "com.shipswift.app",
+      clientSecret: appleSecretToken,
+      appBundleIdentifier: env.APPLE_APP_BUNDLE_ID,
     }
   }
 
@@ -74,6 +75,13 @@ function buildAuthInstance() {
       provider: "postgresql",
     }),
     trustedOrigins: parseTrustedOrigins(env.TRUSTED_ORIGINS, env.APP_URL),
+    account: {
+      accountLinking: {
+        enabled: true,
+        disableImplicitLinking: true,
+        trustedProviders: [],
+      },
+    },
     user: {
       additionalFields: {
         staffRole: {
@@ -105,6 +113,7 @@ function buildAuthInstance() {
             "If you did not request a password reset, you can ignore this email.",
           ].join("\n"),
           templateName: "auth_password_reset",
+          category: "transactional_auth",
         })
       },
     },
@@ -122,6 +131,7 @@ function buildAuthInstance() {
             `Verify your email: ${url}`,
           ].join("\n"),
           templateName: "auth_email_verification",
+          category: "transactional_auth",
         })
       },
     },
@@ -145,6 +155,30 @@ function buildAuthInstance() {
       },
     },
     hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (
+          (ctx.path === "/two-factor/verify-totp" ||
+            ctx.path === "/two-factor/verify-backup-code" ||
+            ctx.path === "/two-factor/verify-otp") &&
+          ctx.body &&
+          typeof ctx.body === "object" &&
+          (ctx.body as Record<string, unknown>).trustDevice === true
+        ) {
+          const sessionUserId = ctx.context.session?.user?.id
+          if (sessionUserId) {
+            const dbUser = await prisma.user.findUnique({
+              where: { id: sessionUserId },
+              select: { staffRole: true },
+            })
+            if (dbUser && dbUser.staffRole !== "none") {
+              throw APIError.from("FORBIDDEN", {
+                code: "STAFF_TRUST_DEVICE_DISABLED",
+                message: "Trusted-device bypass is disabled for staff accounts.",
+              })
+            }
+          }
+        }
+      }),
       after: createAuthMiddleware(async (ctx) => {
         if (
           ctx.path === "/two-factor/verify-totp" ||
@@ -192,6 +226,19 @@ function buildAuthInstance() {
               data: { twoFactorVerifiedAt: new Date() },
             })
           }
+
+          const verifiedUserId =
+            ctx.context.newSession?.user?.id ?? ctx.context.session?.user?.id ?? null
+          if (verifiedUserId) {
+            const dbUser = await prisma.user.findUnique({
+              where: { id: verifiedUserId },
+              select: { staffRole: true },
+            })
+            if (dbUser && dbUser.staffRole !== "none") {
+              const trustCookie = ctx.context.createAuthCookie("trust_device", { maxAge: 0 })
+              ctx.setCookie(trustCookie.name, "", { ...trustCookie.attributes, maxAge: 0 })
+            }
+          }
         }
       }),
     },
@@ -210,11 +257,23 @@ type AuthInstance = ReturnType<typeof buildAuthInstance>
 
 const globalForAuth = globalThis as unknown as {
   shipswiftAuth?: AuthInstance
+  shipswiftAppleSecretToken?: string | null
 }
 
 export function getAuth(): AuthInstance {
-  if (!globalForAuth.shipswiftAuth) {
-    globalForAuth.shipswiftAuth = buildAuthInstance()
+  const env = getServerEnv()
+  const resolvedApple = getOrRefreshAppleClientSecret({
+    clientId: env.APPLE_CLIENT_ID,
+    teamId: env.APPLE_TEAM_ID,
+    keyId: env.APPLE_KEY_ID,
+    privateKey: env.APPLE_PRIVATE_KEY,
+    staticClientSecret: env.APPLE_CLIENT_SECRET,
+  })
+  const appleSecretToken = resolvedApple?.token ?? null
+
+  if (!globalForAuth.shipswiftAuth || resolvedApple?.renewed) {
+    globalForAuth.shipswiftAppleSecretToken = appleSecretToken
+    globalForAuth.shipswiftAuth = buildAuthInstance(appleSecretToken)
   }
   return globalForAuth.shipswiftAuth
 }
@@ -224,8 +283,12 @@ export function getSocialProvidersAvailability(): {
   readonly apple: boolean
 } {
   const env = getServerEnv()
+  const appleConfigured = Boolean(
+    env.APPLE_CLIENT_ID &&
+    (env.APPLE_CLIENT_SECRET || (env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY)),
+  )
   return {
     google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
-    apple: Boolean(env.APPLE_CLIENT_ID && env.APPLE_CLIENT_SECRET),
+    apple: appleConfigured,
   }
 }
