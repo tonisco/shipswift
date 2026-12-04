@@ -99,6 +99,13 @@ enum QuoteVersionStatus {
   expired
 }
 
+enum LossApprovalStatus {
+  not_required
+  pending
+  approved
+  rejected
+}
+
 enum QuoteChargeCategory {
   freight
   handling
@@ -297,6 +304,7 @@ model User {
   createdQuotes     QuoteRequest[]           @relation("QuoteCreator")
   createdVersions   QuoteVersion[]           @relation("QuoteVersionCreator")
   issuedVersions    QuoteVersion[]           @relation("QuoteVersionIssuer")
+  approvedLossQuotes QuoteVersion[]          @relation("QuoteVersionLossApprover")
   acceptedQuotes    QuoteAcceptance[]        @relation("QuoteAcceptor")
   confirmedBookings Booking[]                @relation("BookingConfirmer")
   rejectedBookings  Booking[]                @relation("BookingRejector")
@@ -312,6 +320,7 @@ model User {
   notifications     Notification[]
   ownedExceptions   ExceptionItem[]          @relation("ExceptionOwner")
   resolvedExceptions ExceptionItem[]         @relation("ExceptionResolver")
+  handledDeletionRequests AccountDeletionRequest[] @relation("DeletionRequestHandler")
 
   @@map("user")
 }
@@ -536,6 +545,18 @@ model EmailDelivery {
   @@map("email_deliveries")
 }
 
+model EmailSuppression {
+  id            String   @id @default(uuid()) @db.Uuid
+  email         String   @unique
+  reason        String
+  provider      String?
+  sourceEventId String?  @map("source_event_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("email_suppressions")
+}
+
 model AccountDeletionRequest {
   id              String                @id @default(uuid()) @db.Uuid
   userId          String?               @map("user_id")
@@ -544,10 +565,13 @@ model AccountDeletionRequest {
   status          DeletionRequestStatus @default(requested)
   reason          String?
   retainedSummary String                @map("retained_summary")
+  handledById     String?               @map("handled_by_id")
+  resolutionNotes String?               @map("resolution_notes")
   completedAt     DateTime?             @map("completed_at")
   createdAt       DateTime              @default(now()) @map("created_at")
   updatedAt       DateTime              @updatedAt @map("updated_at")
   user            User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  handledBy       User?                 @relation("DeletionRequestHandler", fields: [handledById], references: [id], onDelete: SetNull)
 
   @@index([email, createdAt])
   @@map("account_deletion_requests")
@@ -643,11 +667,16 @@ model QuoteVersion {
   issuedById                String?            @map("issued_by_id")
   issuedAt                  DateTime?          @map("issued_at")
   supersededAt              DateTime?          @map("superseded_at")
+  lossApprovalStatus        LossApprovalStatus @default(not_required) @map("loss_approval_status")
+  lossApprovalReason        String?            @map("loss_approval_reason")
+  lossApprovedById          String?            @map("loss_approved_by_id")
+  lossApprovedAt            DateTime?          @map("loss_approved_at")
   createdAt                 DateTime           @default(now()) @map("created_at")
   updatedAt                 DateTime           @updatedAt @map("updated_at")
   quoteRequest              QuoteRequest       @relation(fields: [quoteRequestId], references: [id], onDelete: Cascade)
   createdBy                 User               @relation("QuoteVersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
   issuedBy                  User?              @relation("QuoteVersionIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  lossApprovedBy            User?              @relation("QuoteVersionLossApprover", fields: [lossApprovedById], references: [id], onDelete: SetNull)
   chargeLines               QuoteChargeLine[]
   acceptance                QuoteAcceptance?
 

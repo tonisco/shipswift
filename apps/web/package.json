@@ -12,7 +12,7 @@
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",
     "api:lint": "redocly lint ../../docs/openapi.yaml",
-    "db:generate": "npx prisma@prev generate",
+    "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
