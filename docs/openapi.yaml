@@ -729,6 +729,513 @@ paths:
           description: Active company membership required
         "409":
           description: Expired, superseded, already accepted, or mismatched idempotency key
+  /public/tracking/lookup:
+    post:
+      tags: [Public]
+      operationId: lookupPublicShipmentTracking
+      summary: Look up approved public milestone status by unguessable shipment reference
+      responses:
+        "200":
+          description: Public tracking summary without PII or commercial rates
+        "404":
+          description: Shipment reference not found
+        "429":
+          description: Rate limit exceeded
+  /bookings:
+    get:
+      tags: [Fulfilment]
+      operationId: listBookings
+      summary: List scoped bookings with cursor pagination
+      responses:
+        "200":
+          description: Bookings page
+        "401":
+          description: Authentication required
+        "403":
+          description: Access denied
+  /bookings/{bookingId}:
+    get:
+      tags: [Fulfilment]
+      operationId: getBooking
+      summary: Get booking detail
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Booking detail
+        "403":
+          description: Access denied
+        "404":
+          description: Booking not found
+    patch:
+      tags: [Fulfilment]
+      operationId: updateBookingDetails
+      summary: Update booking contact and address snapshots
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Updated booking
+        "403":
+          description: Access denied
+        "409":
+          description: Booking is closed
+  /bookings/{bookingId}/confirm:
+    post:
+      tags: [Fulfilment]
+      operationId: confirmBooking
+      summary: Record carrier confirmation and atomically create one shipment
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Booking confirmed and shipment created
+        "200":
+          description: Repeated confirmation returned existing shipment
+        "403":
+          description: Operations permission required
+        "409":
+          description: Booking cannot be confirmed or idempotency mismatch
+  /bookings/{bookingId}/reject:
+    post:
+      tags: [Fulfilment]
+      operationId: rejectBooking
+      summary: Record carrier rejection for a booking awaiting confirmation
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Booking rejected
+        "403":
+          description: Operations permission required
+        "409":
+          description: Booking not awaiting confirmation
+  /bookings/{bookingId}/amendments:
+    post:
+      tags: [Fulfilment]
+      operationId: requestBookingAmendment
+      summary: Submit a customer booking amendment request
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Amendment request created
+        "403":
+          description: Active company membership required
+        "409":
+          description: Pending change request already exists or booking closed
+  /bookings/{bookingId}/cancellations:
+    post:
+      tags: [Fulfilment]
+      operationId: requestBookingCancellation
+      summary: Submit a customer booking cancellation request
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Cancellation request created
+        "403":
+          description: Active company membership required
+        "409":
+          description: Pending change request already exists or booking closed
+  /booking-requests:
+    get:
+      tags: [Fulfilment]
+      operationId: listBookingChangeRequests
+      summary: List booking amendment and cancellation requests
+      responses:
+        "200":
+          description: Change requests page
+        "401":
+          description: Authentication required
+  /booking-requests/{requestId}:
+    get:
+      tags: [Fulfilment]
+      operationId: getBookingChangeRequest
+      summary: Get booking change request detail
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Change request detail
+        "403":
+          description: Access denied
+        "404":
+          description: Change request not found
+  /booking-requests/{requestId}/decision:
+    post:
+      tags: [Fulfilment]
+      operationId: decideBookingChangeRequest
+      summary: Approve or decline a pending booking change request
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Decision recorded
+        "403":
+          description: Operations permission required
+        "409":
+          description: Already decided or shipment closed
+  /shipments:
+    get:
+      tags: [Fulfilment]
+      operationId: listShipments
+      summary: List shipments with party-scoped visibility and cursor pagination
+      responses:
+        "200":
+          description: Shipments page
+        "401":
+          description: Authentication required
+  /shipments/{shipmentId}:
+    get:
+      tags: [Fulfilment]
+      operationId: getShipment
+      summary: Get shipment detail with party-scoped visibility and ordered milestones
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Shipment detail
+        "403":
+          description: Party or company access denied
+        "404":
+          description: Shipment not found
+  /shipments/{shipmentId}/events:
+    post:
+      tags: [Fulfilment]
+      operationId: recordShipmentEvent
+      summary: Record a shipment milestone event with occurredAt and recordedAt timestamps
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Milestone recorded
+        "403":
+          description: Operations permission required
+        "409":
+          description: Invalid transition or closed shipment
+  /shipments/{shipmentId}/assignment:
+    patch:
+      tags: [Fulfilment]
+      operationId: updateShipmentAssignment
+      summary: Update shipment carrier, staff assignee, ETA, and party assignments
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Assignment updated
+        "403":
+          description: Operations permission required
+  /shipments/{shipmentId}/cargo-invoices:
+    post:
+      tags: [Fulfilment]
+      operationId: createCargoInvoice
+      summary: Create or replace a sender cargo invoice with immutable submitted carton count
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Cargo invoice created
+        "403":
+          description: Sender permission required
+        "409":
+          description: Shipment closed or invoice not eligible for replacement
+  /shipments/{shipmentId}/intake-inspection:
+    post:
+      tags: [Fulfilment]
+      operationId: recordIntakeInspection
+      summary: Inspect submitted cargo invoice at origin intake and accept or reject dispatch
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Intake inspection recorded
+        "403":
+          description: Operations permission required
+        "409":
+          description: Cargo invoice not submitted
+  /shipments/{shipmentId}/delivery:
+    get:
+      tags: [Fulfilment]
+      operationId: getShipmentDelivery
+      summary: Get delivery handoff record for a shipment
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Delivery record or null
+        "403":
+          description: Recipient or operations access required
+    post:
+      tags: [Fulfilment]
+      operationId: recordShipmentDelivery
+      summary: Record delivery handoff evidence with idempotency key
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Delivery recorded
+        "200":
+          description: Idempotent replay
+        "403":
+          description: Operations permission required
+        "409":
+          description: Delivery already recorded or shipment closed
+  /pickups:
+    get:
+      tags: [Fulfilment]
+      operationId: listPickups
+      summary: List scoped pickups
+      responses:
+        "200":
+          description: Pickups page
+        "401":
+          description: Authentication required
+    post:
+      tags: [Fulfilment]
+      operationId: createPickup
+      summary: Schedule or request a shipment pickup
+      responses:
+        "201":
+          description: Pickup created
+        "403":
+          description: Sender or operations permission required
+  /pickups/{pickupId}:
+    get:
+      tags: [Fulfilment]
+      operationId: getPickup
+      summary: Get pickup detail
+      parameters:
+        - name: pickupId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Pickup detail
+        "403":
+          description: Access denied
+        "404":
+          description: Pickup not found
+    patch:
+      tags: [Fulfilment]
+      operationId: updatePickup
+      summary: Update pickup details or status
+      parameters:
+        - name: pickupId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Pickup updated
+        "403":
+          description: Access denied
+  /addresses:
+    get:
+      tags: [Fulfilment]
+      operationId: listAddresses
+      summary: List active saved addresses for the scoped company
+      responses:
+        "200":
+          description: Saved addresses list
+        "401":
+          description: Authentication required
+    post:
+      tags: [Fulfilment]
+      operationId: createAddress
+      summary: Create a saved address
+      responses:
+        "201":
+          description: Address created
+        "422":
+          description: Invalid address payload
+  /addresses/{addressId}:
+    patch:
+      tags: [Fulfilment]
+      operationId: updateAddress
+      summary: Update a saved address without mutating existing booking snapshots
+      parameters:
+        - name: addressId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Address updated
+        "403":
+          description: Access denied
+        "404":
+          description: Address not found
+    delete:
+      tags: [Fulfilment]
+      operationId: deleteAddress
+      summary: Soft-delete a saved address
+      parameters:
+        - name: addressId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Address deleted
+        "403":
+          description: Access denied
+        "404":
+          description: Address not found
+  /notifications:
+    get:
+      tags: [Fulfilment]
+      operationId: listNotifications
+      summary: List the authenticated user's notifications
+      responses:
+        "200":
+          description: Notifications page and unread count
+        "401":
+          description: Authentication required
+  /notifications/read:
+    post:
+      tags: [Fulfilment]
+      operationId: markNotificationsRead
+      summary: Mark notifications read by IDs or cutoff timestamp
+      responses:
+        "200":
+          description: Updated notification count
+        "422":
+          description: Missing notificationIds or cutoff timestamp
+  /carriers:
+    get:
+      tags: [Fulfilment]
+      operationId: listCarriers
+      summary: List carrier records for operations staff
+      responses:
+        "200":
+          description: Carriers list
+        "403":
+          description: Operations permission required
+    post:
+      tags: [Fulfilment]
+      operationId: createCarrier
+      summary: Create a basic carrier record
+      responses:
+        "201":
+          description: Carrier created
+        "403":
+          description: Operations permission required
+  /carriers/{carrierId}:
+    get:
+      tags: [Fulfilment]
+      operationId: getCarrier
+      summary: Get carrier detail
+      parameters:
+        - name: carrierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Carrier detail
+        "403":
+          description: Operations permission required
+        "404":
+          description: Carrier not found
+    patch:
+      tags: [Fulfilment]
+      operationId: updateCarrier
+      summary: Update or pause/activate a carrier record
+      parameters:
+        - name: carrierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Carrier updated
+        "403":
+          description: Operations permission required
+  /exceptions:
+    get:
+      tags: [Fulfilment]
+      operationId: listExceptions
+      summary: List operations exception queue items
+      responses:
+        "200":
+          description: Exceptions page
+        "403":
+          description: Operations permission required
+    post:
+      tags: [Fulfilment]
+      operationId: createException
+      summary: Open a deduplicated operations exception work item
+      responses:
+        "201":
+          description: Exception opened
+        "200":
+          description: Existing active exception returned
+        "403":
+          description: Operations permission required
+  /exceptions/{exceptionId}:
+    patch:
+      tags: [Fulfilment]
+      operationId: updateException
+      summary: Assign, update, or resolve an operations exception item
+      parameters:
+        - name: exceptionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Exception updated
+        "403":
+          description: Operations permission required
+        "404":
+          description: Exception item not found
 components:
   securitySchemes:
     sessionCookie:
