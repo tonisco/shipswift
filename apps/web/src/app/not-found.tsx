@@ -11,7 +11,7 @@ export default function NotFound() {
       intro="The address you requested does not match an active ShipSwift route or may have moved."
     >
       <div className="space-y-5">
-        <div className="bg-surface inline-flex size-12 items-center justify-center rounded-xl text-orange-text">
+        <div className="inline-flex size-12 items-center justify-center rounded-xl bg-surface text-orange-text">
           <MapPin className="size-6" aria-hidden="true" />
         </div>
         <div className="flex flex-wrap gap-3">
@@ -24,7 +24,7 @@ export default function NotFound() {
           </Link>
           <Link
             href="/contact"
-            className="text-ink inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold"
+            className="inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold text-ink"
           >
             Contact support
           </Link>

@@ -53,7 +53,7 @@ export function ServiceLandingView({ config }: { readonly config: ServiceLanding
           Services
         </Link>
         <span className="mx-2">/</span>
-        <span aria-current="page" className="text-ink font-semibold">
+        <span aria-current="page" className="font-semibold text-ink">
           {config.name}
         </span>
       </nav>
@@ -108,8 +108,8 @@ export function ServiceLandingView({ config }: { readonly config: ServiceLanding
           <p className="text-base leading-relaxed text-muted-foreground">{config.body}</p>
           <ul className="mt-6 space-y-3">
             {config.checklist.map((item) => (
-              <li key={item} className="text-ink flex items-start gap-3 text-sm">
-                <span className="bg-surface mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-navy">
+              <li key={item} className="flex items-start gap-3 text-sm text-ink">
+                <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-surface text-navy">
                   <Check className="size-3.5" aria-hidden="true" />
                 </span>
                 <span>{item}</span>
@@ -139,7 +139,7 @@ export function GuideArticleView({ guide }: { readonly guide: GuideArticle }) {
           Resources
         </Link>
         <span className="mx-2">/</span>
-        <span aria-current="page" className="text-ink font-semibold">
+        <span aria-current="page" className="font-semibold text-ink">
           {guide.category}
         </span>
       </nav>
@@ -165,7 +165,7 @@ export function GuideArticleView({ guide }: { readonly guide: GuideArticle }) {
           ))}
         </div>
 
-        <div className="bg-surface mt-10 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border p-6">
+        <div className="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-surface p-6">
           <div>
             <h3 className="text-lg font-bold text-navy">Ready to discuss your shipment?</h3>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -200,19 +200,19 @@ export function LegalPageView({ page }: { readonly page: LegalPageConfig }) {
         <nav aria-label="Legal sections" className="flex flex-col gap-2 text-sm font-semibold">
           <Link
             href="/privacy"
-            className={`rounded-md px-3 py-2 ${page.slug === "privacy" ? "bg-surface text-navy" : "hover:text-ink text-muted-foreground"}`}
+            className={`rounded-md px-3 py-2 ${page.slug === "privacy" ? "bg-surface text-navy" : "text-muted-foreground hover:text-ink"}`}
           >
             Privacy policy
           </Link>
           <Link
             href="/terms"
-            className={`rounded-md px-3 py-2 ${page.slug === "terms" ? "bg-surface text-navy" : "hover:text-ink text-muted-foreground"}`}
+            className={`rounded-md px-3 py-2 ${page.slug === "terms" ? "bg-surface text-navy" : "text-muted-foreground hover:text-ink"}`}
           >
             Terms of use
           </Link>
           <Link
             href="/cookies"
-            className={`rounded-md px-3 py-2 ${page.slug === "cookies" ? "bg-surface text-navy" : "hover:text-ink text-muted-foreground"}`}
+            className={`rounded-md px-3 py-2 ${page.slug === "cookies" ? "bg-surface text-navy" : "text-muted-foreground hover:text-ink"}`}
           >
             Cookies & storage
           </Link>

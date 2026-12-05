@@ -42,7 +42,7 @@ export function PublicHeader() {
 
         <nav
           aria-label="Primary"
-          className="text-ink hidden items-center gap-7 text-sm font-semibold lg:flex"
+          className="hidden items-center gap-7 text-sm font-semibold text-ink lg:flex"
         >
           <div className="relative" onMouseLeave={() => setSolutionsOpen(false)}>
             <button
@@ -61,7 +61,7 @@ export function PublicHeader() {
                     key={item.href}
                     href={item.href}
                     onClick={() => setSolutionsOpen(false)}
-                    className="text-ink hover:bg-surface block rounded-md px-3 py-2.5 text-sm font-medium transition-colors"
+                    className="block rounded-md px-3 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-surface"
                   >
                     {item.label}
                   </Link>
@@ -89,7 +89,7 @@ export function PublicHeader() {
         <div className="flex items-center gap-4">
           <Link
             href="/login"
-            className="text-ink hidden items-center gap-2 text-sm font-bold transition-colors hover:text-orange-text md:inline-flex"
+            className="hidden items-center gap-2 text-sm font-bold text-ink transition-colors hover:text-orange-text md:inline-flex"
           >
             <LogIn className="size-4" aria-hidden="true" />
             <span>Sign in</span>
@@ -124,7 +124,7 @@ export function PublicHeader() {
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+                className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
               >
                 {item.label}
               </Link>
@@ -132,42 +132,42 @@ export function PublicHeader() {
             <Link
               href="/platform"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               Platform
             </Link>
             <Link
               href="/tracking"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               Track shipment
             </Link>
             <Link
               href="/resources"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               Resources
             </Link>
             <Link
               href="/about"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               About
             </Link>
             <Link
               href="/quote"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               Request a quote
             </Link>
             <Link
               href="/contact"
               onClick={() => setMobileOpen(false)}
-              className="text-ink hover:bg-surface rounded-md px-2 py-2.5 text-sm font-semibold"
+              className="rounded-md px-2 py-2.5 text-sm font-semibold text-ink hover:bg-surface"
             >
               Contact
             </Link>
@@ -187,7 +187,7 @@ export function PublicHeader() {
 
 export function PublicFooter() {
   return (
-    <footer className="text-ink border-t border-border bg-[#f6f8fa]">
+    <footer className="border-t border-border bg-[#f6f8fa] text-ink">
       <div className="mx-auto max-w-[1240px] px-6 py-12 lg:px-14">
         <div className="grid gap-10 md:grid-cols-[1.6fr_1fr_1fr_1fr]">
           <div>
@@ -199,7 +199,7 @@ export function PublicFooter() {
           </div>
 
           <div className="flex flex-col gap-2.5 text-xs text-muted-foreground">
-            <strong className="text-ink mb-1 text-xs font-bold">Shipping solutions</strong>
+            <strong className="mb-1 text-xs font-bold text-ink">Shipping solutions</strong>
             <Link href="/services" className="hover:underline">
               All solutions
             </Link>
@@ -218,7 +218,7 @@ export function PublicFooter() {
           </div>
 
           <div className="flex flex-col gap-2.5 text-xs text-muted-foreground">
-            <strong className="text-ink mb-1 text-xs font-bold">Platform & company</strong>
+            <strong className="mb-1 text-xs font-bold text-ink">Platform & company</strong>
             <Link href="/platform" className="hover:underline">
               ShipSwift platform
             </Link>
@@ -240,7 +240,7 @@ export function PublicFooter() {
           </div>
 
           <div className="flex flex-col gap-2.5 text-xs text-muted-foreground">
-            <strong className="text-ink mb-1 text-xs font-bold">Account & legal</strong>
+            <strong className="mb-1 text-xs font-bold text-ink">Account & legal</strong>
             <Link href="/login" className="hover:underline">
               Sign in
             </Link>

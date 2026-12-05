@@ -220,7 +220,7 @@ export function WorkspaceShell({
   )
 
   return (
-    <div className="bg-surface text-ink min-h-screen lg:grid lg:grid-cols-[242px_1fr]">
+    <div className="min-h-screen bg-surface text-ink lg:grid lg:grid-cols-[242px_1fr]">
       <aside aria-label="Workspace sidebar" className="hidden lg:block">
         {sidebarContent}
       </aside>
@@ -268,7 +268,7 @@ export function WorkspaceShell({
 
             <div className="flex items-center gap-3">
               <div className="hidden text-right sm:block">
-                <div className="text-ink text-xs font-bold">{userName}</div>
+                <div className="text-xs font-bold text-ink">{userName}</div>
                 <div className="text-[11px] text-muted-foreground">{userEmail}</div>
               </div>
               <Link

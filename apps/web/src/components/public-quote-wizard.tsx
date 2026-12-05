@@ -188,7 +188,7 @@ export function PublicQuoteWizard() {
           </div>
         </div>
 
-        <div className="bg-surface space-y-2 rounded-lg border border-border p-4 text-sm">
+        <div className="space-y-2 rounded-lg border border-border bg-surface p-4 text-sm">
           <div className="flex items-center gap-2 font-semibold text-navy">
             <ShieldCheck className="size-4 text-emerald-700" aria-hidden="true" />
             <span>Claim this quote into your ShipSwift workspace</span>
@@ -280,7 +280,7 @@ export function PublicQuoteWizard() {
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="quote-origin" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-origin" className="block text-xs font-bold text-ink">
                 Origin city or port
               </label>
               <input
@@ -294,7 +294,7 @@ export function PublicQuoteWizard() {
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-destination" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-destination" className="block text-xs font-bold text-ink">
                 Destination city or port
               </label>
               <input
@@ -311,7 +311,7 @@ export function PublicQuoteWizard() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="quote-service" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-service" className="block text-xs font-bold text-ink">
                 Freight service
               </label>
               <select
@@ -328,7 +328,7 @@ export function PublicQuoteWizard() {
               </select>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-preferred-date" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-preferred-date" className="block text-xs font-bold text-ink">
                 Target ready date (optional)
               </label>
               <input
@@ -362,7 +362,7 @@ export function PublicQuoteWizard() {
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="quote-goods" className="text-ink block text-xs font-bold">
+            <label htmlFor="quote-goods" className="block text-xs font-bold text-ink">
               Goods description
             </label>
             <input
@@ -378,7 +378,7 @@ export function PublicQuoteWizard() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="quote-packages" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-packages" className="block text-xs font-bold text-ink">
                 Package count
               </label>
               <input
@@ -392,7 +392,7 @@ export function PublicQuoteWizard() {
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-weight" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-weight" className="block text-xs font-bold text-ink">
                 Gross weight (kg)
               </label>
               <input
@@ -409,7 +409,7 @@ export function PublicQuoteWizard() {
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="space-y-1.5">
-              <label htmlFor="quote-length" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-length" className="block text-xs font-bold text-ink">
                 Length (cm)
               </label>
               <input
@@ -423,7 +423,7 @@ export function PublicQuoteWizard() {
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-width" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-width" className="block text-xs font-bold text-ink">
                 Width (cm)
               </label>
               <input
@@ -437,7 +437,7 @@ export function PublicQuoteWizard() {
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-height" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-height" className="block text-xs font-bold text-ink">
                 Height (cm)
               </label>
               <input
@@ -478,7 +478,7 @@ export function PublicQuoteWizard() {
 
       {step === 3 ? (
         <div className="space-y-4">
-          <div className="bg-surface rounded-lg border border-border p-4 text-xs">
+          <div className="rounded-lg border border-border bg-surface p-4 text-xs">
             <div className="font-bold text-navy">Shipment summary</div>
             <p className="mt-1 text-muted-foreground">
               {origin.trim()} → {destination.trim()} · {service}
@@ -491,7 +491,7 @@ export function PublicQuoteWizard() {
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="quote-guest-name" className="text-ink block text-xs font-bold">
+            <label htmlFor="quote-guest-name" className="block text-xs font-bold text-ink">
               Full name
             </label>
             <input
@@ -507,7 +507,7 @@ export function PublicQuoteWizard() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="quote-guest-email" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-guest-email" className="block text-xs font-bold text-ink">
                 Work email
               </label>
               <input
@@ -521,7 +521,7 @@ export function PublicQuoteWizard() {
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="quote-guest-company" className="text-ink block text-xs font-bold">
+              <label htmlFor="quote-guest-company" className="block text-xs font-bold text-ink">
                 Company name
               </label>
               <input

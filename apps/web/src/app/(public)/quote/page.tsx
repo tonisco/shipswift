@@ -18,7 +18,7 @@ export default function PublicQuotePage() {
           booking request.
         </p>
 
-        <div className="bg-surface space-y-3 rounded-xl border border-border p-5 text-sm">
+        <div className="space-y-3 rounded-xl border border-border bg-surface p-5 text-sm">
           <div className="font-bold text-navy">How quoting works</div>
           <ul className="space-y-2 text-xs leading-relaxed text-muted-foreground">
             <li>1. Submit your lane & cargo snapshot without creating an account first.</li>

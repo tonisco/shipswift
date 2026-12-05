@@ -50,7 +50,7 @@ export default function ServicesPage() {
                 </Link>
                 <Link
                   href={`/contact?service=${encodeURIComponent(service.name)}`}
-                  className="text-ink hover:bg-surface inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-5 py-2.5 text-xs font-bold"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-5 py-2.5 text-xs font-bold text-ink hover:bg-surface"
                 >
                   <span>Discuss a route</span>
                 </Link>

@@ -132,7 +132,7 @@ export function PublicTrackingLookup({
                 {result.milestones.map((milestone, idx) => (
                   <li
                     key={`${milestone.title}-${idx}`}
-                    className="bg-surface flex items-start justify-between gap-4 rounded-lg border border-border px-4 py-3 text-xs"
+                    className="flex items-start justify-between gap-4 rounded-lg border border-border bg-surface px-4 py-3 text-xs"
                   >
                     <div className="flex items-start gap-3">
                       <CheckCircle2
@@ -158,7 +158,7 @@ export function PublicTrackingLookup({
             )}
           </div>
 
-          <div className="bg-surface flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4 text-xs text-muted-foreground">
             <span>
               Public view excludes shipper/recipient contacts, pricing, and internal operational
               notes.
@@ -173,7 +173,7 @@ export function PublicTrackingLookup({
           </div>
         </div>
       ) : !error ? (
-        <div className="bg-surface rounded-xl border border-border p-8 text-center">
+        <div className="rounded-xl border border-border bg-surface p-8 text-center">
           <Package className="mx-auto size-8 text-navy" aria-hidden="true" />
           <h2 className="mt-3 text-base font-bold text-navy">Your next update starts here</h2>
           <p className="mt-1 text-xs text-muted-foreground">

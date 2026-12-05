@@ -64,7 +64,7 @@ export function PublicContactInquiryForm() {
     return (
       <div
         role="status"
-        className="text-ink rounded-xl border border-emerald-200 bg-emerald-50 p-6"
+        className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-ink"
       >
         <div className="flex items-center gap-2.5 font-bold text-emerald-900">
           <CheckCircle2 className="size-5 text-emerald-700" aria-hidden="true" />
@@ -88,7 +88,7 @@ export function PublicContactInquiryForm() {
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4" noValidate>
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Your name
           <input
             type="text"
@@ -104,7 +104,7 @@ export function PublicContactInquiryForm() {
           ) : null}
         </label>
 
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Work email
           <input
             type="email"
@@ -121,7 +121,7 @@ export function PublicContactInquiryForm() {
         </label>
       </div>
 
-      <label className="text-ink block text-xs font-bold">
+      <label className="block text-xs font-bold text-ink">
         Company
         <input
           type="text"
@@ -138,7 +138,7 @@ export function PublicContactInquiryForm() {
       </label>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           What can we help with?
           <select
             {...form.register("topic")}
@@ -152,7 +152,7 @@ export function PublicContactInquiryForm() {
           </select>
         </label>
 
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Shipping frequency
           <select
             {...form.register("frequency")}
@@ -166,7 +166,7 @@ export function PublicContactInquiryForm() {
         </label>
       </div>
 
-      <label className="text-ink block text-xs font-bold">
+      <label className="block text-xs font-bold text-ink">
         Your message
         <textarea
           rows={5}
@@ -239,7 +239,7 @@ export function PublicAccountDeletionForm() {
   }
 
   return (
-    <div id="account-deletion" className="bg-surface rounded-xl border border-border p-6">
+    <div id="account-deletion" className="rounded-xl border border-border bg-surface p-6">
       <div className="flex items-center gap-2 text-sm font-bold text-navy">
         <Trash2 className="size-4 text-orange-text" aria-hidden="true" />
         <span>Web Account Deletion Request</span>
@@ -257,7 +257,7 @@ export function PublicAccountDeletionForm() {
         </div>
       ) : (
         <form onSubmit={form.handleSubmit(onSubmit)} className="mt-4 space-y-3" noValidate>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Account email
             <input
               type="email"
@@ -271,7 +271,7 @@ export function PublicAccountDeletionForm() {
               </span>
             ) : null}
           </label>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Notes (optional)
             <input
               type="text"

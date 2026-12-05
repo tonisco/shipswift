@@ -42,7 +42,7 @@ export function ResourcesLibrary({ guides }: { readonly guides: readonly GuideAr
                 className={`min-h-10 rounded-md px-4 py-2 text-xs font-bold transition-colors ${
                   active
                     ? "bg-navy text-white"
-                    : "text-ink hover:bg-surface border border-border bg-white"
+                    : "border border-border bg-white text-ink hover:bg-surface"
                 }`}
               >
                 {item}
@@ -62,13 +62,13 @@ export function ResourcesLibrary({ guides }: { readonly guides: readonly GuideAr
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Try “documents”"
-            className="text-ink min-h-10 w-64 rounded-md border border-border bg-white pr-3 pl-9 text-sm"
+            className="min-h-10 w-64 rounded-md border border-border bg-white pr-3 pl-9 text-sm text-ink"
           />
         </label>
       </div>
 
       {filtered.length === 0 ? (
-        <p className="bg-surface rounded-lg border border-border p-6 text-sm text-muted-foreground">
+        <p className="rounded-lg border border-border bg-surface p-6 text-sm text-muted-foreground">
           No guides match that search. Try another keyword or select All guides.
         </p>
       ) : (

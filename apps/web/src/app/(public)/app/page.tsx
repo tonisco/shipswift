@@ -20,7 +20,7 @@ export default function MobileAppPage() {
           </p>
 
           <div className="mt-7 grid gap-3 sm:grid-cols-2">
-            <div className="bg-surface flex items-center gap-3 rounded-lg border border-border p-4">
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-surface p-4">
               <Smartphone className="size-5 text-navy" aria-hidden="true" />
               <div>
                 <div className="text-[11px] font-semibold text-muted-foreground">iOS app</div>
@@ -29,7 +29,7 @@ export default function MobileAppPage() {
                 </div>
               </div>
             </div>
-            <div className="bg-surface flex items-center gap-3 rounded-lg border border-border p-4">
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-surface p-4">
               <ShieldCheck className="size-5 text-navy" aria-hidden="true" />
               <div>
                 <div className="text-[11px] font-semibold text-muted-foreground">Android app</div>

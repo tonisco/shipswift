@@ -121,7 +121,7 @@ export default function PublicHomePage() {
                   <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                     {service.summary}
                   </p>
-                  <div className="text-ink mt-4 flex items-center justify-between text-xs font-semibold">
+                  <div className="mt-4 flex items-center justify-between text-xs font-semibold text-ink">
                     <span>{service.meta}</span>
                     <span className="inline-flex size-9 items-center justify-center rounded-full border border-border group-hover:border-orange group-hover:bg-orange group-hover:text-navy-deep">
                       <ArrowRight className="size-4" aria-hidden="true" />
@@ -145,7 +145,7 @@ export default function PublicHomePage() {
               paperwork, and receivers expecting timely arrival. ShipSwift keeps company roles,
               inquiries, and account security unified across web and mobile.
             </p>
-            <ul className="text-ink mt-6 space-y-3 text-sm">
+            <ul className="mt-6 space-y-3 text-sm text-ink">
               {[
                 "Company-scoped customer workspaces with role controls",
                 "Verified team invitations and transferrable admin ownership",
@@ -203,7 +203,7 @@ export default function PublicHomePage() {
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 {guide.description}
               </p>
-              <div className="text-ink mt-auto flex items-center justify-between pt-5 text-xs font-bold">
+              <div className="mt-auto flex items-center justify-between pt-5 text-xs font-bold text-ink">
                 <span>{guide.time}</span>
                 <ArrowRight className="size-4" aria-hidden="true" />
               </div>
