@@ -17,20 +17,85 @@ import {
   getTwoFactorGateState,
   isStaffAssignedToCompany,
 } from "../domain/access"
-import { AuthorizationError, ConflictError, NotFoundError } from "../domain/errors"
+import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from "../domain/errors"
 import type {
   AuditEntryDetail,
   BillingProfileDetail,
   CompanyDetail,
   CompanyMemberDetail,
+  DateIdCursor,
   DeletionRequestDetail,
   FreshIdentityProof,
   IdentityReauthenticator,
   IdentityRepository,
   InvitationDetail,
   InvitationNotifier,
+  MemberListCursor,
+  NameIdCursor,
   UserPreferencesDetail,
 } from "./ports"
+
+function decodeDateIdCursor(raw: string): DateIdCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as {
+      createdAt?: string
+      id?: string
+    }
+    if (!parsed || typeof parsed.createdAt !== "string" || typeof parsed.id !== "string") {
+      throw new Error("Invalid cursor")
+    }
+    const createdAt = new Date(parsed.createdAt)
+    if (Number.isNaN(createdAt.getTime()) || parsed.id.length === 0) {
+      throw new Error("Invalid cursor date")
+    }
+    return { createdAt, id: parsed.id }
+  } catch {
+    throw new ValidationError("Invalid pagination cursor.")
+  }
+}
+
+function decodeNameIdCursor(raw: string): NameIdCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as {
+      name?: string
+      id?: string
+    }
+    if (!parsed || typeof parsed.name !== "string" || typeof parsed.id !== "string") {
+      throw new Error("Invalid cursor")
+    }
+    if (parsed.id.length === 0) {
+      throw new Error("Invalid cursor id")
+    }
+    return { name: parsed.name, id: parsed.id }
+  } catch {
+    throw new ValidationError("Invalid pagination cursor.")
+  }
+}
+
+function decodeMemberCursor(raw: string): MemberListCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as {
+      role?: CompanyMemberRole
+      createdAt?: string
+      id?: string
+    }
+    if (
+      !parsed ||
+      (parsed.role !== "customer_admin" && parsed.role !== "customer_member") ||
+      typeof parsed.createdAt !== "string" ||
+      typeof parsed.id !== "string"
+    ) {
+      throw new Error("Invalid cursor")
+    }
+    const createdAt = new Date(parsed.createdAt)
+    if (Number.isNaN(createdAt.getTime()) || parsed.id.length === 0) {
+      throw new Error("Invalid cursor date")
+    }
+    return { role: parsed.role, createdAt, id: parsed.id }
+  } catch {
+    throw new ValidationError("Invalid pagination cursor.")
+  }
+}
 
 export function hashInvitationToken(rawToken: string): string {
   return createHash("sha256").update(rawToken, "utf8").digest("hex")
@@ -253,6 +318,19 @@ export async function listCompanyMembers(
   return repo.listCompanyMembers(companyId)
 }
 
+export async function listCompanyMembersPage(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  companyId: string,
+  options: { readonly limit?: number; readonly cursor?: string | null } = {},
+): Promise<{ readonly items: readonly CompanyMemberDetail[]; readonly nextCursor: string | null }> {
+  const user = assertAuthenticated(actor)
+  assertTeamRead(user, companyId)
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100)
+  const cursor = options.cursor ? decodeMemberCursor(options.cursor) : null
+  return repo.listCompanyMembersPage({ companyId, limit, cursor })
+}
+
 export async function updateCompanyMemberRole(
   repo: IdentityRepository,
   actor: ActorSessionContext | null,
@@ -307,6 +385,33 @@ export async function leaveCompany(
   })
 }
 
+export async function closeCompanyAsSoleAdmin(
+  repo: IdentityRepository,
+  reauthenticator: IdentityReauthenticator,
+  actor: ActorSessionContext | null,
+  companyId: string,
+  input: {
+    readonly reason?: string | null
+    readonly proof: FreshIdentityProof
+    readonly requestHeaders?: Headers
+    readonly requestId: string
+  },
+): Promise<CompanyDetail> {
+  const user = assertSessionAssured(actor)
+  assertTeamManage(user, companyId)
+  await reauthenticator.assertFreshIdentity({
+    actor: user,
+    proof: input.proof,
+    requestHeaders: input.requestHeaders,
+  })
+  return repo.closeCompanyAtomic({
+    companyId,
+    userId: user.userId,
+    reason: input.reason ?? null,
+    requestId: input.requestId,
+  })
+}
+
 export async function transferCompanyAdmin(
   repo: IdentityRepository,
   reauthenticator: IdentityReauthenticator,
@@ -342,6 +447,19 @@ export async function listCompanyInvitations(
   const user = assertAuthenticated(actor)
   assertTeamRead(user, companyId)
   return repo.listCompanyInvitations(companyId)
+}
+
+export async function listCompanyInvitationsPage(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  companyId: string,
+  options: { readonly limit?: number; readonly cursor?: string | null } = {},
+): Promise<{ readonly items: readonly InvitationDetail[]; readonly nextCursor: string | null }> {
+  const user = assertAuthenticated(actor)
+  assertTeamRead(user, companyId)
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100)
+  const cursor = options.cursor ? decodeDateIdCursor(options.cursor) : null
+  return repo.listCompanyInvitationsPage({ companyId, limit, cursor })
 }
 
 export async function createCompanyInvitation(
@@ -455,13 +573,12 @@ export async function declineCompanyInvitation(
   rawToken: string,
   requestId: string,
 ): Promise<InvitationDetail> {
-  if (actor && actor.deletedAt === null) {
-    assertSessionAssured(actor)
-  }
+  const user = assertSessionAssured(actor)
+  assertEmailVerified(user)
   return repo.declineInvitationAtomic({
     tokenHash: hashInvitationToken(rawToken),
-    userId: actor?.userId ?? null,
-    actorEmail: actor?.email ?? null,
+    userId: user.userId,
+    actorEmail: user.email,
     requestId,
   })
 }
@@ -473,6 +590,22 @@ export async function listCustomersForStaff(
   const user = assertAuthenticated(actor)
   assertStaffDirectoryRead(user)
   return repo.listCustomersByAssignedIds(user.staffAssignedCompanyIds)
+}
+
+export async function listCustomersForStaffPage(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  options: { readonly limit?: number; readonly cursor?: string | null } = {},
+): Promise<{ readonly items: readonly CompanyDetail[]; readonly nextCursor: string | null }> {
+  const user = assertAuthenticated(actor)
+  assertStaffDirectoryRead(user)
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100)
+  const cursor = options.cursor ? decodeNameIdCursor(options.cursor) : null
+  return repo.listCustomersByAssignedIdsPage({
+    companyIds: user.staffAssignedCompanyIds,
+    limit,
+    cursor,
+  })
 }
 
 export async function getCustomerDetailForStaff(
@@ -550,6 +683,86 @@ export async function listActivityForStaff(
     companyId: input.companyId,
     limit: Math.min(Math.max(input.limit ?? 50, 1), 100),
   })
+}
+
+export async function listActivityForStaffPage(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  input: { readonly companyId?: string; readonly limit?: number; readonly cursor?: string | null },
+): Promise<{ readonly items: readonly AuditEntryDetail[]; readonly nextCursor: string | null }> {
+  const user = assertAuthenticated(actor)
+  assertActivityLogAccess(user)
+  if (
+    input.companyId &&
+    user.staffRole !== "config_admin" &&
+    !user.staffAssignedCompanyIds.includes(input.companyId)
+  ) {
+    throw new AuthorizationError("Requested company audit trail is outside your assigned scope.")
+  }
+
+  return repo.listActivityLogsPage({
+    staffRole: user.staffRole,
+    assignedCompanyIds: user.staffAssignedCompanyIds,
+    companyId: input.companyId,
+    limit: Math.min(Math.max(input.limit ?? 50, 1), 100),
+    cursor: input.cursor ? decodeDateIdCursor(input.cursor) : null,
+  })
+}
+
+export async function listDeletionRequestsForStaff(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  options: {
+    readonly status?: "requested" | "blocked_sole_admin" | "completed"
+    readonly limit?: number
+    readonly cursor?: string | null
+  } = {},
+): Promise<{
+  readonly items: readonly DeletionRequestDetail[]
+  readonly nextCursor: string | null
+}> {
+  const user = assertSessionAssured(actor)
+  if (user.staffRole !== "operations" && user.staffRole !== "config_admin") {
+    throw new AuthorizationError(
+      "Operations or configuration staff permission with verified 2FA is required to inspect deletion requests.",
+    )
+  }
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100)
+  const cursor = options.cursor ? decodeDateIdCursor(options.cursor) : null
+  return repo.listDeletionRequestsPage({
+    limit,
+    status: options.status,
+    cursor,
+  })
+}
+
+export async function updateDeletionRequestForStaff(
+  repo: IdentityRepository,
+  actor: ActorSessionContext | null,
+  deletionRequestId: string,
+  input: {
+    readonly status: "completed"
+    readonly resolutionNotes?: string | null
+    readonly requestId: string
+  },
+): Promise<DeletionRequestDetail> {
+  const user = assertSessionAssured(actor)
+  if (user.staffRole !== "operations" && user.staffRole !== "config_admin") {
+    throw new AuthorizationError(
+      "Operations or configuration staff permission with verified 2FA is required to complete deletion requests.",
+    )
+  }
+  const updated = await repo.updateDeletionRequestStatus({
+    deletionRequestId,
+    status: input.status,
+    resolutionNotes: input.resolutionNotes?.trim() || null,
+    staffUserId: user.userId,
+    requestId: input.requestId,
+  })
+  if (!updated) {
+    throw new NotFoundError("Account deletion request not found.")
+  }
+  return updated
 }
 
 export async function requestSelfAccountDeletion(

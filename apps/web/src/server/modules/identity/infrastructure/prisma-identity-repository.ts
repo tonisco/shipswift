@@ -5,9 +5,12 @@ import type {
   BillingProfileDetail,
   CompanyDetail,
   CompanyMemberDetail,
+  DateIdCursor,
   DeletionRequestDetail,
   IdentityRepository,
   InvitationDetail,
+  MemberListCursor,
+  NameIdCursor,
   UserPreferencesDetail,
 } from "../application/ports"
 import {
@@ -16,7 +19,11 @@ import {
   type CompanyMemberRole,
   type StaffRole,
 } from "../domain/access"
-import { ConflictError, NotFoundError } from "../domain/errors"
+import { AuthorizationError, ConflictError, NotFoundError } from "../domain/errors"
+
+function encodeIdentityCursor(payload: Record<string, string>): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")
+}
 
 function mapCompany(company: {
   readonly id: string
@@ -327,7 +334,7 @@ export class PrismaIdentityRepository implements IdentityRepository {
     const rows = await prisma.companyMembership.findMany({
       where: { companyId, status: "active" },
       include: { user: true },
-      orderBy: [{ role: "asc" }, { createdAt: "asc" }],
+      orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     })
 
     return rows.map((row) => ({
@@ -341,6 +348,61 @@ export class PrismaIdentityRepository implements IdentityRepository {
       twoFactorEnabled: Boolean(row.user.twoFactorEnabled),
       createdAt: row.createdAt,
     }))
+  }
+
+  async listCompanyMembersPage(input: {
+    readonly companyId: string
+    readonly limit: number
+    readonly cursor?: MemberListCursor | null
+  }): Promise<{
+    readonly items: readonly CompanyMemberDetail[]
+    readonly nextCursor: string | null
+  }> {
+    const prisma = getPrismaClient()
+    const cursor = input.cursor
+    const rows = await prisma.companyMembership.findMany({
+      where: {
+        companyId: input.companyId,
+        status: "active",
+        ...(cursor
+          ? {
+              OR: [
+                ...(cursor.role === "customer_admin" ? [{ role: "customer_member" as const }] : []),
+                { role: cursor.role, createdAt: { gt: cursor.createdAt } },
+                { role: cursor.role, createdAt: cursor.createdAt, id: { gt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      include: { user: true },
+      orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        companyId: row.companyId,
+        name: row.user.name,
+        email: row.user.email,
+        role: row.role,
+        status: row.status,
+        twoFactorEnabled: Boolean(row.user.twoFactorEnabled),
+        createdAt: row.createdAt,
+      })),
+      nextCursor:
+        hasMore && last
+          ? encodeIdentityCursor({
+              role: last.role,
+              createdAt: last.createdAt.toISOString(),
+              id: last.id,
+            })
+          : null,
+    }
   }
 
   async updateCompanyMemberRoleAtomic(input: {
@@ -509,6 +571,106 @@ export class PrismaIdentityRepository implements IdentityRepository {
     })
   }
 
+  async closeCompanyAtomic(input: {
+    readonly companyId: string
+    readonly userId: string
+    readonly reason?: string | null
+    readonly requestId: string
+  }): Promise<CompanyDetail> {
+    const prisma = getPrismaClient()
+
+    return prisma.$transaction(async (tx) => {
+      const company = await tx.company.findUnique({ where: { id: input.companyId } })
+      if (!company) {
+        throw new NotFoundError("Company not found.")
+      }
+      if (company.status === "closed") {
+        throw new ConflictError("This company is already closed.", "company_already_closed")
+      }
+
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; user_id: string; role: CompanyMemberRole }>
+      >`
+        SELECT id, user_id, role
+        FROM company_memberships
+        WHERE company_id = ${input.companyId}::uuid
+          AND status = 'active'
+        FOR UPDATE
+      `
+
+      const caller = locked.find(
+        (row) => row.user_id === input.userId && row.role === "customer_admin",
+      )
+      if (!caller) {
+        throw new AuthorizationError("Company administrator access is required to close a company.")
+      }
+
+      if (locked.some((row) => row.user_id !== input.userId)) {
+        throw new ConflictError(
+          "Transfer administrator ownership or remove other active members before closing the company.",
+          "company_has_other_members",
+        )
+      }
+
+      const [activeBookings, activeShipments] = await Promise.all([
+        tx.booking.count({
+          where: {
+            companyId: input.companyId,
+            status: { in: ["awaiting_carrier_confirmation", "confirmed"] },
+          },
+        }),
+        tx.shipment.count({
+          where: {
+            companyId: input.companyId,
+            status: { in: ["booked", "awaiting_pickup", "in_transit", "customs_review"] },
+          },
+        }),
+      ])
+
+      if (activeBookings > 0 || activeShipments > 0) {
+        throw new ConflictError(
+          "Complete or cancel active bookings and shipments with operations before closing this company.",
+          "active_shipments_block_closure",
+        )
+      }
+
+      const closed = await tx.company.update({
+        where: { id: input.companyId },
+        data: { status: "closed" },
+      })
+
+      await tx.companyMembership.update({
+        where: { id: caller.id },
+        data: { status: "left" },
+      })
+
+      const replacementCompany = await tx.companyMembership.findFirst({
+        where: { userId: input.userId, status: "active", NOT: { companyId: input.companyId } },
+        orderBy: { createdAt: "asc" },
+      })
+
+      await tx.userPreferences.upsert({
+        where: { userId: input.userId },
+        create: { userId: input.userId, activeCompanyId: replacementCompany?.companyId ?? null },
+        update: { activeCompanyId: replacementCompany?.companyId ?? null },
+      })
+
+      await tx.auditEvent.create({
+        data: {
+          companyId: input.companyId,
+          actorId: input.userId,
+          action: "company.closed",
+          resourceType: "company",
+          resourceId: input.companyId,
+          requestId: input.requestId,
+          metadata: input.reason ? { reason: input.reason } : undefined,
+        },
+      })
+
+      return mapCompany(closed)
+    })
+  }
+
   async transferCompanyAdminAtomic(input: {
     readonly companyId: string
     readonly fromUserId: string
@@ -570,7 +732,7 @@ export class PrismaIdentityRepository implements IdentityRepository {
     const rows = await prisma.companyInvitation.findMany({
       where: { companyId },
       include: { company: true },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     })
 
     return rows.map((row) => ({
@@ -585,6 +747,58 @@ export class PrismaIdentityRepository implements IdentityRepository {
       expiresAt: row.expiresAt,
       createdAt: row.createdAt,
     }))
+  }
+
+  async listCompanyInvitationsPage(input: {
+    readonly companyId: string
+    readonly limit: number
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{ readonly items: readonly InvitationDetail[]; readonly nextCursor: string | null }> {
+    const prisma = getPrismaClient()
+    const cursor = input.cursor
+    const rows = await prisma.companyInvitation.findMany({
+      where: {
+        companyId: input.companyId,
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      include: { company: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows.map((row) => ({
+        id: row.id,
+        companyId: row.companyId,
+        companyName: row.company.name,
+        email: row.email,
+        name: row.name,
+        role: row.role,
+        status:
+          row.status === "pending" && row.expiresAt.getTime() <= Date.now()
+            ? "expired"
+            : row.status,
+        expiresAt: row.expiresAt,
+        createdAt: row.createdAt,
+      })),
+      nextCursor:
+        hasMore && last
+          ? encodeIdentityCursor({
+              createdAt: last.createdAt.toISOString(),
+              id: last.id,
+            })
+          : null,
+    }
   }
 
   async createCompanyInvitation(input: {
@@ -820,8 +1034,8 @@ export class PrismaIdentityRepository implements IdentityRepository {
 
   async declineInvitationAtomic(input: {
     readonly tokenHash: string
-    readonly userId: string | null
-    readonly actorEmail: string | null
+    readonly userId: string
+    readonly actorEmail: string
     readonly requestId: string
   }): Promise<InvitationDetail> {
     const prisma = getPrismaClient()
@@ -837,17 +1051,25 @@ export class PrismaIdentityRepository implements IdentityRepository {
         throw new NotFoundError("Invitation was not found.", "invitation_unavailable")
       }
 
-      if (invitation.status !== "pending") {
-        throw new ConflictError("This invitation is no longer pending.", "invitation_unavailable")
-      }
+      assertInvitationAcceptable({
+        actorEmail: input.actorEmail,
+        invitationEmail: invitation.email,
+        status: invitation.status,
+        expiresAt: invitation.expiresAt,
+        now,
+      })
 
-      await tx.companyInvitation.update({
-        where: { id: invitation.id },
+      const claimed = await tx.companyInvitation.updateMany({
+        where: { id: invitation.id, status: "pending" },
         data: {
           status: "declined",
           respondedAt: now,
         },
       })
+
+      if (claimed.count === 0) {
+        throw new ConflictError("This invitation is no longer pending.", "invitation_unavailable")
+      }
 
       await tx.auditEvent.create({
         data: {
@@ -857,7 +1079,7 @@ export class PrismaIdentityRepository implements IdentityRepository {
           resourceType: "company_invitation",
           resourceId: invitation.id,
           requestId: input.requestId,
-          metadata: { actorEmail: input.actorEmail ?? "anonymous_token_holder" },
+          metadata: { actorEmail: input.actorEmail },
         },
       })
 
@@ -885,10 +1107,43 @@ export class PrismaIdentityRepository implements IdentityRepository {
     const prisma = getPrismaClient()
     const companies = await prisma.company.findMany({
       where: { id: { in: [...companyIds] } },
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     })
 
     return companies.map(mapCompany)
+  }
+
+  async listCustomersByAssignedIdsPage(input: {
+    readonly companyIds: readonly string[]
+    readonly limit: number
+    readonly cursor?: NameIdCursor | null
+  }): Promise<{ readonly items: readonly CompanyDetail[]; readonly nextCursor: string | null }> {
+    if (input.companyIds.length === 0) {
+      return { items: [], nextCursor: null }
+    }
+
+    const prisma = getPrismaClient()
+    const cursor = input.cursor
+    const companies = await prisma.company.findMany({
+      where: {
+        id: { in: [...input.companyIds] },
+        ...(cursor
+          ? {
+              OR: [{ name: { gt: cursor.name } }, { name: cursor.name, id: { gt: cursor.id } }],
+            }
+          : {}),
+      },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = companies.length > input.limit
+    const pageRows = hasMore ? companies.slice(0, input.limit) : companies
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows.map(mapCompany),
+      nextCursor: hasMore && last ? encodeIdentityCursor({ name: last.name, id: last.id }) : null,
+    }
   }
 
   async findSoleAdminCompaniesForUser(
@@ -1068,15 +1323,110 @@ export class PrismaIdentityRepository implements IdentityRepository {
     })
   }
 
+  async listDeletionRequestsPage(input: {
+    readonly limit: number
+    readonly status?: "requested" | "blocked_sole_admin" | "completed"
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{
+    readonly items: readonly DeletionRequestDetail[]
+    readonly nextCursor: string | null
+  }> {
+    const prisma = getPrismaClient()
+    const cursor = input.cursor
+    const rows = await prisma.accountDeletionRequest.findMany({
+      where: {
+        ...(input.status ? { status: input.status } : {}),
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows,
+      nextCursor:
+        hasMore && last
+          ? encodeIdentityCursor({ createdAt: last.createdAt.toISOString(), id: last.id })
+          : null,
+    }
+  }
+
+  async updateDeletionRequestStatus(input: {
+    readonly deletionRequestId: string
+    readonly status: "completed"
+    readonly resolutionNotes?: string | null
+    readonly staffUserId: string
+    readonly requestId: string
+  }): Promise<DeletionRequestDetail | null> {
+    const prisma = getPrismaClient()
+    const now = new Date()
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.accountDeletionRequest.findUnique({
+        where: { id: input.deletionRequestId },
+      })
+      if (!existing) {
+        return null
+      }
+
+      const updated = await tx.accountDeletionRequest.update({
+        where: { id: input.deletionRequestId },
+        data: {
+          status: input.status,
+          handledById: input.staffUserId,
+          resolutionNotes: input.resolutionNotes ?? existing.resolutionNotes,
+          completedAt: existing.completedAt ?? now,
+        },
+      })
+
+      await tx.auditEvent.create({
+        data: {
+          actorId: input.staffUserId,
+          action: "account.deletion_completed_by_staff",
+          resourceType: "account_deletion_request",
+          resourceId: updated.id,
+          requestId: input.requestId,
+          metadata: {
+            targetEmail: updated.email,
+            source: updated.source,
+            resolutionNotes: updated.resolutionNotes,
+          },
+        },
+      })
+
+      return updated
+    })
+  }
+
   async listActivityLogs(input: {
     readonly staffRole: StaffRole
     readonly assignedCompanyIds: readonly string[]
     readonly companyId?: string
     readonly limit: number
   }): Promise<readonly AuditEntryDetail[]> {
+    const page = await this.listActivityLogsPage({ ...input, cursor: null })
+    return page.items
+  }
+
+  async listActivityLogsPage(input: {
+    readonly staffRole: StaffRole
+    readonly assignedCompanyIds: readonly string[]
+    readonly companyId?: string
+    readonly limit: number
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{ readonly items: readonly AuditEntryDetail[]; readonly nextCursor: string | null }> {
     const prisma = getPrismaClient()
 
-    const where: Prisma.AuditEventWhereInput = input.companyId
+    const scopeWhere: Prisma.AuditEventWhereInput = input.companyId
       ? { companyId: input.companyId }
       : input.staffRole === "config_admin"
         ? {}
@@ -1087,11 +1437,37 @@ export class PrismaIdentityRepository implements IdentityRepository {
             ],
           }
 
-    return prisma.auditEvent.findMany({
+    const cursor = input.cursor
+    const where: Prisma.AuditEventWhereInput = cursor
+      ? {
+          AND: [
+            scopeWhere,
+            {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            },
+          ],
+        }
+      : scopeWhere
+
+    const rows = await prisma.auditEvent.findMany({
       where,
-      orderBy: { createdAt: "desc" },
-      take: input.limit,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: input.limit + 1,
     })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows,
+      nextCursor:
+        hasMore && last
+          ? encodeIdentityCursor({ createdAt: last.createdAt.toISOString(), id: last.id })
+          : null,
+    }
   }
 
   async recordAuditEvent(input: {

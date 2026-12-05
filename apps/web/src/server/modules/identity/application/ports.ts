@@ -91,9 +91,28 @@ export interface DeletionRequestDetail {
   readonly email: string
   readonly source: "web_settings" | "mobile_settings" | "web_public"
   readonly status: "requested" | "blocked_sole_admin" | "completed"
+  readonly reason: string | null
   readonly retainedSummary: string
+  readonly handledById: string | null
+  readonly resolutionNotes: string | null
   readonly completedAt: Date | null
   readonly createdAt: Date
+}
+
+export interface DateIdCursor {
+  readonly createdAt: Date
+  readonly id: string
+}
+
+export interface NameIdCursor {
+  readonly name: string
+  readonly id: string
+}
+
+export interface MemberListCursor {
+  readonly role: CompanyMemberRole
+  readonly createdAt: Date
+  readonly id: string
 }
 
 export interface IdentityRepository {
@@ -159,6 +178,14 @@ export interface IdentityRepository {
     },
   ): Promise<BillingProfileDetail | null>
   listCompanyMembers(companyId: string): Promise<readonly CompanyMemberDetail[]>
+  listCompanyMembersPage(input: {
+    readonly companyId: string
+    readonly limit: number
+    readonly cursor?: MemberListCursor | null
+  }): Promise<{
+    readonly items: readonly CompanyMemberDetail[]
+    readonly nextCursor: string | null
+  }>
   updateCompanyMemberRoleAtomic(input: {
     readonly companyId: string
     readonly memberId: string
@@ -177,6 +204,12 @@ export interface IdentityRepository {
     readonly userId: string
     readonly requestId: string
   }): Promise<void>
+  closeCompanyAtomic(input: {
+    readonly companyId: string
+    readonly userId: string
+    readonly reason?: string | null
+    readonly requestId: string
+  }): Promise<CompanyDetail>
   transferCompanyAdminAtomic(input: {
     readonly companyId: string
     readonly fromUserId: string
@@ -184,6 +217,11 @@ export interface IdentityRepository {
     readonly requestId: string
   }): Promise<readonly CompanyMemberDetail[]>
   listCompanyInvitations(companyId: string): Promise<readonly InvitationDetail[]>
+  listCompanyInvitationsPage(input: {
+    readonly companyId: string
+    readonly limit: number
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{ readonly items: readonly InvitationDetail[]; readonly nextCursor: string | null }>
   createCompanyInvitation(input: {
     readonly companyId: string
     readonly email: string
@@ -209,11 +247,16 @@ export interface IdentityRepository {
   }): Promise<InvitationDetail>
   declineInvitationAtomic(input: {
     readonly tokenHash: string
-    readonly userId: string | null
-    readonly actorEmail: string | null
+    readonly userId: string
+    readonly actorEmail: string
     readonly requestId: string
   }): Promise<InvitationDetail>
   listCustomersByAssignedIds(companyIds: readonly string[]): Promise<readonly CompanyDetail[]>
+  listCustomersByAssignedIdsPage(input: {
+    readonly companyIds: readonly string[]
+    readonly limit: number
+    readonly cursor?: NameIdCursor | null
+  }): Promise<{ readonly items: readonly CompanyDetail[]; readonly nextCursor: string | null }>
   findSoleAdminCompaniesForUser(
     userId: string,
   ): Promise<readonly { readonly id: string; readonly name: string }[]>
@@ -232,12 +275,34 @@ export interface IdentityRepository {
     readonly retainedSummary: string
     readonly requestId: string
   }): Promise<DeletionRequestDetail>
+  listDeletionRequestsPage(input: {
+    readonly limit: number
+    readonly status?: "requested" | "blocked_sole_admin" | "completed"
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{
+    readonly items: readonly DeletionRequestDetail[]
+    readonly nextCursor: string | null
+  }>
+  updateDeletionRequestStatus(input: {
+    readonly deletionRequestId: string
+    readonly status: "completed"
+    readonly resolutionNotes?: string | null
+    readonly staffUserId: string
+    readonly requestId: string
+  }): Promise<DeletionRequestDetail | null>
   listActivityLogs(input: {
     readonly staffRole: StaffRole
     readonly assignedCompanyIds: readonly string[]
     readonly companyId?: string
     readonly limit: number
   }): Promise<readonly AuditEntryDetail[]>
+  listActivityLogsPage(input: {
+    readonly staffRole: StaffRole
+    readonly assignedCompanyIds: readonly string[]
+    readonly companyId?: string
+    readonly limit: number
+    readonly cursor?: DateIdCursor | null
+  }): Promise<{ readonly items: readonly AuditEntryDetail[]; readonly nextCursor: string | null }>
   recordAuditEvent(input: {
     readonly companyId?: string | null
     readonly actorId?: string | null

@@ -75,3 +75,9 @@ export const updateCustomerSchema = z.object({
   primaryEmail: z.string().trim().email().max(150).nullable().optional(),
   phone: z.string().trim().max(40).nullable().optional(),
 })
+
+export const closeCompanySchema = z.object({
+  reason: z.string().trim().max(500).nullable().optional(),
+  currentPassword: z.string().min(1).max(200).optional(),
+  totpCode: z.string().trim().min(6).max(16).optional(),
+})

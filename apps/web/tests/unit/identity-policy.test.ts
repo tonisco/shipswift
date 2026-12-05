@@ -190,4 +190,50 @@ describe("identity authorization and assurance policies", () => {
     expect(shouldAdvanceEmailDeliveryStatus("bounced", "accepted")).toBe(false)
     expect(shouldAdvanceEmailDeliveryStatus("failed", "accepted")).toBe(false)
   })
+
+  it("enforces matching email, non-expiry, and verified session on invitation actions", () => {
+    const future = new Date("2026-12-20T00:00:00Z")
+    const past = new Date("2026-12-01T00:00:00Z")
+    const now = new Date("2026-12-10T00:00:00Z")
+
+    expect(() =>
+      assertInvitationAcceptable({
+        actorEmail: "user@northstar.example",
+        invitationEmail: "user@northstar.example",
+        status: "declined",
+        expiresAt: future,
+        now,
+      }),
+    ).toThrow(/no longer available/i)
+
+    expect(() =>
+      assertInvitationAcceptable({
+        actorEmail: "other@northstar.example",
+        invitationEmail: "user@northstar.example",
+        status: "pending",
+        expiresAt: future,
+        now,
+      }),
+    ).toThrow(/invited email address/i)
+
+    expect(() =>
+      assertInvitationAcceptable({
+        actorEmail: "user@northstar.example",
+        invitationEmail: "user@northstar.example",
+        status: "pending",
+        expiresAt: past,
+        now,
+      }),
+    ).toThrow(/expired/i)
+
+    expect(() =>
+      assertInvitationAcceptable({
+        actorEmail: "USER@northstar.example",
+        invitationEmail: "user@northstar.example",
+        status: "pending",
+        expiresAt: future,
+        now,
+      }),
+    ).not.toThrow()
+  })
 })

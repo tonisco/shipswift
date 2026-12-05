@@ -23,3 +23,8 @@ export const selfDeletionSchema = z.object({
   currentPassword: z.string().min(1).max(200).optional(),
   totpCode: z.string().trim().min(6).max(16).optional(),
 })
+
+export const updateDeletionRequestSchema = z.object({
+  status: z.enum(["completed"]),
+  resolutionNotes: z.string().trim().max(1000).nullable().optional(),
+})
