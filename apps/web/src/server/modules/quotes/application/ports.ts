@@ -102,6 +102,7 @@ export interface QuotesRepository {
 
   listQuotesForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly includeUnclaimedSubmitted?: boolean
     readonly status?: QuoteRequestStatus
     readonly search?: string
     readonly cursor?: QuoteListCursor
@@ -113,12 +114,15 @@ export interface QuotesRepository {
   updateQuoteDraftAtomic(input: {
     readonly quoteId: string
     readonly actorId: string
+    readonly companyId?: string
     readonly origin?: string
     readonly destination?: string
     readonly service?: string
     readonly preferredDate?: Date | null
     readonly submit?: boolean
     readonly cargo?: CargoPersistenceInput
+    readonly idempotencyKey?: string
+    readonly requestHash?: string
     readonly requestId: string
   }): Promise<QuoteRequestInternal>
 
@@ -146,6 +150,14 @@ export interface QuotesRepository {
     readonly customerNote?: string | null
     readonly internalNote?: string | null
     readonly chargeLines?: readonly ChargeLinePersistenceInput[]
+    readonly requestId: string
+  }): Promise<QuoteVersionInternal>
+
+  approveQuoteVersionLossAtomic(input: {
+    readonly quoteId: string
+    readonly versionId: string
+    readonly approverId: string
+    readonly reason: string
     readonly requestId: string
   }): Promise<QuoteVersionInternal>
 

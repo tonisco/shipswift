@@ -7,6 +7,7 @@ import {
   ValidationError,
 } from "@/server/modules/identity/domain/errors"
 import {
+  assertFinanceLossApproval,
   assertOperationsQuotePricing,
   assertQuoteAcceptable,
   assertQuoteEditableByCustomer,
@@ -15,6 +16,7 @@ import {
   assertVersionCreatable,
   assertVersionIssuable,
   computeVersionTotals,
+  isLossMakingVersion,
   projectQuoteForActor,
   type QuoteRequestInternal,
 } from "@/server/modules/quotes/domain/quote"
@@ -102,6 +104,11 @@ function makeQuoteInternal(): QuoteRequestInternal {
         validUntil: new Date(Date.now() + 86_400_000),
         issuedAt: null,
         supersededAt: null,
+        createdById: "user-ops",
+        lossApprovalStatus: "not_required",
+        lossApprovalReason: null,
+        lossApprovedById: null,
+        lossApprovedAt: null,
         createdAt: now,
         chargeLines: [
           {
@@ -127,6 +134,11 @@ function makeQuoteInternal(): QuoteRequestInternal {
         validUntil: new Date(Date.now() + 86_400_000),
         issuedAt: now,
         supersededAt: null,
+        createdById: "user-ops",
+        lossApprovalStatus: "not_required",
+        lossApprovalReason: null,
+        lossApprovedById: null,
+        lossApprovedAt: null,
         createdAt: now,
         chargeLines: [
           {
@@ -334,5 +346,86 @@ describe("R2 quotes domain policy invariants", () => {
         "company-1",
       ),
     ).toThrow(AuthorizationError)
+  })
+
+  it("enforces independent finance approval before issuing a loss-making quote version", () => {
+    const now = new Date("2026-12-10T10:00:00.000Z")
+    const future = new Date("2026-12-15T10:00:00.000Z")
+
+    expect(isLossMakingVersion(100_000, 120_000)).toBe(true)
+    expect(isLossMakingVersion(120_000, 100_000)).toBe(false)
+
+    expect(() =>
+      assertVersionIssuable({
+        quoteStatus: "in_review",
+        versionStatus: "draft",
+        totalAmountMinor: 100_000,
+        estimatedCarrierCostMinor: 120_000,
+        lossApprovalStatus: "not_required",
+        lossApprovedById: null,
+        issuerUserId: "user-ops",
+        validUntil: future,
+        now,
+      }),
+    ).toThrow(ConflictError)
+
+    expect(() =>
+      assertVersionIssuable({
+        quoteStatus: "in_review",
+        versionStatus: "draft",
+        totalAmountMinor: 100_000,
+        estimatedCarrierCostMinor: 120_000,
+        lossApprovalStatus: "approved",
+        lossApprovedById: "user-ops",
+        issuerUserId: "user-ops",
+        validUntil: future,
+        now,
+      }),
+    ).toThrow(ConflictError)
+
+    expect(() =>
+      assertVersionIssuable({
+        quoteStatus: "in_review",
+        versionStatus: "draft",
+        totalAmountMinor: 100_000,
+        estimatedCarrierCostMinor: 120_000,
+        lossApprovalStatus: "approved",
+        lossApprovedById: "user-fin",
+        issuerUserId: "user-ops",
+        validUntil: future,
+        now,
+      }),
+    ).not.toThrow()
+
+    // Author cannot self-approve even if also assigned finance role.
+    expect(() =>
+      assertFinanceLossApproval(
+        makeActor({
+          userId: "user-ops",
+          staffRole: "finance",
+          memberships: [],
+          staffAssignedCompanyIds: ["company-1"],
+          twoFactorEnabled: true,
+          sessionTwoFactorVerifiedAt: new Date(),
+        }),
+        "company-1",
+        "user-ops",
+      ),
+    ).toThrow(AuthorizationError)
+
+    expect(() =>
+      assertFinanceLossApproval(
+        makeActor({
+          userId: "user-fin",
+          staffRole: "finance",
+          memberships: [],
+          staffAssignedCompanyIds: ["company-1"],
+          twoFactorEnabled: true,
+          sessionTwoFactorVerifiedAt: new Date(),
+        }),
+        "company-1",
+        "user-ops",
+      ),
+    ).not.toThrow()
   })
 })

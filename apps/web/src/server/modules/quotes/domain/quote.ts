@@ -13,6 +13,8 @@ export type QuoteRequestStatus =
 
 export type QuoteVersionStatus = "draft" | "issued" | "superseded" | "accepted" | "expired"
 
+export type LossApprovalStatus = "not_required" | "pending" | "approved" | "rejected"
+
 export type QuoteChargeCategory = "freight" | "handling" | "surcharge" | "additional"
 
 export type BookingStatus = "awaiting_carrier_confirmation" | "confirmed" | "rejected" | "cancelled"
@@ -72,8 +74,13 @@ export interface QuoteVersionInternal {
   readonly customerNote: string | null
   readonly internalNote: string | null
   readonly validUntil: Date
+  readonly createdById: string
   readonly issuedAt: Date | null
   readonly supersededAt: Date | null
+  readonly lossApprovalStatus: LossApprovalStatus
+  readonly lossApprovalReason: string | null
+  readonly lossApprovedById: string | null
+  readonly lossApprovedAt: Date | null
   readonly createdAt: Date
   readonly chargeLines: readonly QuoteChargeLineInternal[]
 }
@@ -91,6 +98,11 @@ export interface QuoteVersionPublic {
   readonly validUntil: Date
   readonly issuedAt: Date | null
   readonly supersededAt: Date | null
+  readonly lossApprovalStatus?: LossApprovalStatus
+  readonly lossApprovalReason?: string | null
+  readonly lossApprovedById?: string | null
+  readonly lossApprovedAt?: Date | null
+  readonly createdById?: string
   readonly createdAt: Date
   readonly chargeLines: readonly (QuoteChargeLineCustomer & {
     readonly estimatedCostMinor?: number
@@ -241,10 +253,21 @@ export function assertVersionCreatable(quoteStatus: QuoteRequestStatus): void {
   }
 }
 
+export function isLossMakingVersion(
+  totalAmountMinor: number,
+  estimatedCarrierCostMinor: number,
+): boolean {
+  return estimatedCarrierCostMinor > totalAmountMinor
+}
+
 export function assertVersionIssuable(input: {
   readonly quoteStatus: QuoteRequestStatus
   readonly versionStatus: QuoteVersionStatus
   readonly totalAmountMinor: number
+  readonly estimatedCarrierCostMinor?: number
+  readonly lossApprovalStatus?: LossApprovalStatus
+  readonly lossApprovedById?: string | null
+  readonly issuerUserId?: string
   readonly validUntil: Date
   readonly now: Date
 }): void {
@@ -280,6 +303,22 @@ export function assertVersionIssuable(input: {
     throw new ValidationError("Quote offer expiry must be in the future.", {
       validUntil: ["Choose an expiry date in the future."],
     })
+  }
+
+  if (
+    input.estimatedCarrierCostMinor !== undefined &&
+    isLossMakingVersion(input.totalAmountMinor, input.estimatedCarrierCostMinor)
+  ) {
+    if (
+      input.lossApprovalStatus !== "approved" ||
+      !input.lossApprovedById ||
+      (input.issuerUserId && input.lossApprovedById === input.issuerUserId)
+    ) {
+      throw new ConflictError(
+        "Loss-making quote versions require independent finance approval from a different user before issuance.",
+        "loss_approval_required",
+      )
+    }
   }
 }
 
@@ -319,9 +358,16 @@ export function assertQuoteAcceptable(input: {
   }
 }
 
-export function assertQuoteReadAccess(actor: ActorSessionContext, companyId: string | null): void {
+export function assertQuoteReadAccess(
+  actor: ActorSessionContext,
+  companyId: string | null,
+  status?: QuoteRequestStatus,
+): void {
   assertSessionAssured(actor)
   if (!companyId) {
+    if (actor.staffRole === "operations" && (status === undefined || status === "submitted")) {
+      return
+    }
     throw new AuthorizationError("Unclaimed guest quotes cannot be accessed through portal routes.")
   }
   const membership = findActiveMembership(actor, companyId)
@@ -360,6 +406,29 @@ export function assertOperationsQuotePricing(
   }
 }
 
+export function assertFinanceLossApproval(
+  actor: ActorSessionContext,
+  companyId: string | null,
+  versionCreatedById: string,
+): void {
+  assertSessionAssured(actor)
+  if (
+    actor.staffRole !== "finance" ||
+    !companyId ||
+    !actor.staffAssignedCompanyIds.includes(companyId)
+  ) {
+    throw new AuthorizationError(
+      "Assigned finance staff permission with verified 2FA is required to approve loss-making quotes.",
+    )
+  }
+  if (actor.userId === versionCreatedById) {
+    throw new AuthorizationError(
+      "An independent finance approver different from the quote preparer is required.",
+      "self_approval_forbidden",
+    )
+  }
+}
+
 /**
  * Redacts internal carrier costs and internal staff notes for customer payloads.
  * Only operations and finance staff receive carrier cost and margin fields.
@@ -383,7 +452,14 @@ export function projectQuoteForActor(
       currency: version.currency,
       totalAmountMinor: version.totalAmountMinor,
       ...(canSeeInternalCosts
-        ? { estimatedCarrierCostMinor: version.estimatedCarrierCostMinor }
+        ? {
+            estimatedCarrierCostMinor: version.estimatedCarrierCostMinor,
+            lossApprovalStatus: version.lossApprovalStatus,
+            lossApprovalReason: version.lossApprovalReason,
+            lossApprovedById: version.lossApprovedById,
+            lossApprovedAt: version.lossApprovedAt,
+            createdById: version.createdById,
+          }
         : {}),
       customerNote: version.customerNote,
       ...(canSeeInternalCosts ? { internalNote: version.internalNote } : {}),

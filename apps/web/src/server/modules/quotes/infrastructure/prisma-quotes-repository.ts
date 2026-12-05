@@ -20,6 +20,8 @@ import {
   assertVersionCreatable,
   assertVersionIssuable,
   type BookingStatus,
+  isLossMakingVersion,
+  type LossApprovalStatus,
   type QuoteChargeCategory,
   type QuoteRequestInternal,
   type QuoteRequestStatus,
@@ -70,8 +72,13 @@ function mapVersion(row: VersionRecordWithLines): QuoteVersionInternal {
     customerNote: row.customerNote,
     internalNote: row.internalNote,
     validUntil: row.validUntil,
+    createdById: row.createdById,
     issuedAt: row.issuedAt,
     supersededAt: row.supersededAt,
+    lossApprovalStatus: row.lossApprovalStatus as LossApprovalStatus,
+    lossApprovalReason: row.lossApprovalReason,
+    lossApprovedById: row.lossApprovedById,
+    lossApprovedAt: row.lossApprovedAt,
     createdAt: row.createdAt,
     chargeLines: row.chargeLines.map((line) => ({
       id: line.id,
@@ -137,6 +144,30 @@ function mapQuote(row: QuoteRecordWithIncludes): QuoteRequestInternal {
         : null
     })(),
   }
+}
+
+async function expireStaleQuotesNow(): Promise<void> {
+  const prisma = getPrismaClient()
+  const now = new Date()
+  await prisma.$transaction(async (tx) => {
+    await tx.quoteVersion.updateMany({
+      where: { status: "issued", validUntil: { lte: now } },
+      data: { status: "expired" },
+    })
+
+    await tx.quoteRequest.updateMany({
+      where: {
+        status: "quoted",
+        versions: {
+          none: {
+            status: "issued",
+            validUntil: { gt: now },
+          },
+        },
+      },
+      data: { status: "expired" },
+    })
+  })
 }
 
 export class PrismaQuotesRepository implements QuotesRepository {
@@ -442,18 +473,28 @@ export class PrismaQuotesRepository implements QuotesRepository {
 
   async listQuotesForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly includeUnclaimedSubmitted?: boolean
     readonly status?: QuoteRequestStatus
     readonly search?: string
     readonly cursor?: QuoteListCursor
     readonly limit: number
   }): Promise<QuoteListPageInternal> {
-    if (input.companyIds.length === 0) {
+    if (input.companyIds.length === 0 && !input.includeUnclaimedSubmitted) {
       return { items: [], hasMore: false }
     }
 
+    await expireStaleQuotesNow()
     const prisma = getPrismaClient()
     const trimmedSearch = input.search?.trim()
-    const filters: Prisma.QuoteRequestWhereInput[] = [{ companyId: { in: [...input.companyIds] } }]
+    const tenantFilter: Prisma.QuoteRequestWhereInput = input.includeUnclaimedSubmitted
+      ? {
+          OR: [
+            ...(input.companyIds.length > 0 ? [{ companyId: { in: [...input.companyIds] } }] : []),
+            { companyId: null, status: "submitted" },
+          ],
+        }
+      : { companyId: { in: [...input.companyIds] } }
+    const filters: Prisma.QuoteRequestWhereInput[] = [tenantFilter]
 
     if (input.status) {
       filters.push({ status: input.status })
@@ -505,6 +546,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
   }
 
   async getQuoteById(quoteId: string): Promise<QuoteRequestInternal | null> {
+    await expireStaleQuotesNow()
     const prisma = getPrismaClient()
     const row = await prisma.quoteRequest.findUnique({
       where: { id: quoteId },
@@ -516,18 +558,49 @@ export class PrismaQuotesRepository implements QuotesRepository {
   async updateQuoteDraftAtomic(input: {
     readonly quoteId: string
     readonly actorId: string
+    readonly companyId?: string
     readonly origin?: string
     readonly destination?: string
     readonly service?: string
     readonly preferredDate?: Date | null
     readonly submit?: boolean
     readonly cargo?: CargoPersistenceInput
+    readonly idempotencyKey?: string
+    readonly requestHash?: string
     readonly requestId: string
   }): Promise<QuoteRequestInternal> {
     const prisma = getPrismaClient()
     const now = new Date()
 
     return prisma.$transaction(async (tx) => {
+      const scopeKey =
+        input.idempotencyKey && input.requestHash
+          ? `quote.update_draft:${input.idempotencyKey}`
+          : null
+
+      if (scopeKey && input.requestHash) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('idempotency'), hashtext(${scopeKey}))`
+        const existingKey = await tx.idempotencyKey.findUnique({ where: { scopeKey } })
+        if (existingKey && existingKey.expiresAt.getTime() > now.getTime()) {
+          if (existingKey.requestHash !== input.requestHash) {
+            throw new ConflictError(
+              "Idempotency-Key was already used with a different quote draft payload.",
+              "idempotency_key_mismatch",
+            )
+          }
+          const savedBody = existingKey.responseBody as { quoteId?: string } | null
+          if (savedBody?.quoteId) {
+            const replayed = await tx.quoteRequest.findUnique({
+              where: { id: savedBody.quoteId },
+              include: quoteInclude,
+            })
+            if (replayed) {
+              return mapQuote(replayed)
+            }
+          }
+        }
+      }
+
       const locked = await tx.$queryRaw<
         Array<{ id: string; status: QuoteRequestStatus; company_id: string | null }>
       >`
@@ -624,6 +697,25 @@ export class PrismaQuotesRepository implements QuotesRepository {
         },
       })
 
+      if (scopeKey && input.requestHash) {
+        await tx.idempotencyKey.upsert({
+          where: { scopeKey },
+          create: {
+            scopeKey,
+            requestHash: input.requestHash,
+            statusCode: 200,
+            responseBody: { quoteId: updated.id },
+            expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+          },
+          update: {
+            requestHash: input.requestHash,
+            statusCode: 200,
+            responseBody: { quoteId: updated.id },
+            expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+          },
+        })
+      }
+
       return mapQuote(updated)
     })
   }
@@ -665,6 +757,11 @@ export class PrismaQuotesRepository implements QuotesRepository {
       })
       const nextVersionNumber = (latest?.versionNumber ?? 0) + 1
 
+      const isLossMaking = isLossMakingVersion(
+        input.totalAmountMinor,
+        input.estimatedCarrierCostMinor,
+      )
+
       const created = await tx.quoteVersion.create({
         data: {
           quoteRequestId: input.quoteId,
@@ -677,6 +774,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
           internalNote: input.internalNote,
           validUntil: input.validUntil,
           createdById: input.actorId,
+          lossApprovalStatus: isLossMaking ? "pending" : "not_required",
           chargeLines: {
             create: input.chargeLines.map((line, index) => ({
               sortOrder: index + 1,
@@ -734,10 +832,30 @@ export class PrismaQuotesRepository implements QuotesRepository {
     const prisma = getPrismaClient()
 
     return prisma.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<
-        Array<{ id: string; status: QuoteVersionStatus; quote_request_id: string }>
+      // Always lock quote_requests before quote_versions to avoid AB-BA deadlocks with issue/accept.
+      const lockedParent = await tx.$queryRaw<
+        Array<{ status: QuoteRequestStatus; company_id: string | null }>
       >`
-        SELECT id, status, quote_request_id
+        SELECT status, company_id
+        FROM quote_requests
+        WHERE id = ${input.quoteId}::uuid
+        FOR UPDATE
+      `
+      if (!lockedParent[0]) {
+        throw new NotFoundError("Quote request not found.")
+      }
+      assertVersionCreatable(lockedParent[0].status)
+
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string
+          status: QuoteVersionStatus
+          quote_request_id: string
+          total_amount_minor: number
+          estimated_carrier_cost_minor: number
+        }>
+      >`
+        SELECT id, status, quote_request_id, total_amount_minor, estimated_carrier_cost_minor
         FROM quote_versions
         WHERE id = ${input.versionId}::uuid
           AND quote_request_id = ${input.quoteId}::uuid
@@ -748,17 +866,6 @@ export class PrismaQuotesRepository implements QuotesRepository {
       if (!versionRow) {
         throw new NotFoundError("Quote version not found.")
       }
-
-      const lockedParent = await tx.$queryRaw<Array<{ status: QuoteRequestStatus }>>`
-        SELECT status
-        FROM quote_requests
-        WHERE id = ${input.quoteId}::uuid
-        FOR UPDATE
-      `
-      if (!lockedParent[0]) {
-        throw new NotFoundError("Quote request not found.")
-      }
-      assertVersionCreatable(lockedParent[0].status)
 
       assertQuoteVersionEditable(versionRow.status)
 
@@ -776,6 +883,14 @@ export class PrismaQuotesRepository implements QuotesRepository {
         })
       }
 
+      const nextTotal = input.totalAmountMinor ?? versionRow.total_amount_minor
+      const nextCost = input.estimatedCarrierCostMinor ?? versionRow.estimated_carrier_cost_minor
+      const amountsChanged =
+        input.chargeLines !== undefined ||
+        input.totalAmountMinor !== undefined ||
+        input.estimatedCarrierCostMinor !== undefined
+      const nextLossMaking = isLossMakingVersion(nextTotal, nextCost)
+
       const updated = await tx.quoteVersion.update({
         where: { id: input.versionId },
         data: {
@@ -789,18 +904,21 @@ export class PrismaQuotesRepository implements QuotesRepository {
           ...(input.validUntil ? { validUntil: input.validUntil } : {}),
           ...(input.customerNote !== undefined ? { customerNote: input.customerNote } : {}),
           ...(input.internalNote !== undefined ? { internalNote: input.internalNote } : {}),
+          ...(amountsChanged
+            ? {
+                lossApprovalStatus: nextLossMaking ? "pending" : "not_required",
+                lossApprovalReason: null,
+                lossApprovedById: null,
+                lossApprovedAt: null,
+              }
+            : {}),
         },
         include: { chargeLines: { orderBy: { sortOrder: "asc" } } },
       })
 
-      const quote = await tx.quoteRequest.findUnique({
-        where: { id: input.quoteId },
-        select: { companyId: true },
-      })
-
       await tx.auditEvent.create({
         data: {
-          companyId: quote?.companyId ?? null,
+          companyId: lockedParent[0].company_id,
           actorId: input.actorId,
           action: "quotes.version_updated",
           resourceType: "quote_version",
@@ -810,6 +928,100 @@ export class PrismaQuotesRepository implements QuotesRepository {
             quoteRequestId: input.quoteId,
             versionNumber: updated.versionNumber,
             totalAmountMinor: updated.totalAmountMinor,
+          },
+        },
+      })
+
+      return mapVersion(updated)
+    })
+  }
+
+  async approveQuoteVersionLossAtomic(input: {
+    readonly quoteId: string
+    readonly versionId: string
+    readonly approverId: string
+    readonly reason: string
+    readonly requestId: string
+  }): Promise<QuoteVersionInternal> {
+    const prisma = getPrismaClient()
+    const now = new Date()
+
+    return prisma.$transaction(async (tx) => {
+      const lockedParent = await tx.$queryRaw<
+        Array<{ status: QuoteRequestStatus; company_id: string | null }>
+      >`
+        SELECT status, company_id
+        FROM quote_requests
+        WHERE id = ${input.quoteId}::uuid
+        FOR UPDATE
+      `
+      if (!lockedParent[0]) {
+        throw new NotFoundError("Quote request not found.")
+      }
+      assertVersionCreatable(lockedParent[0].status)
+
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string
+          status: QuoteVersionStatus
+          total_amount_minor: number
+          estimated_carrier_cost_minor: number
+          created_by_id: string
+        }>
+      >`
+        SELECT id, status, total_amount_minor, estimated_carrier_cost_minor, created_by_id
+        FROM quote_versions
+        WHERE id = ${input.versionId}::uuid
+          AND quote_request_id = ${input.quoteId}::uuid
+        FOR UPDATE
+      `
+
+      const versionRow = locked[0]
+      if (!versionRow) {
+        throw new NotFoundError("Quote version not found.")
+      }
+
+      assertQuoteVersionEditable(versionRow.status)
+      if (
+        !isLossMakingVersion(versionRow.total_amount_minor, versionRow.estimated_carrier_cost_minor)
+      ) {
+        throw new ConflictError(
+          "Only loss-making quote versions require finance loss approval.",
+          "loss_approval_not_required",
+        )
+      }
+      if (versionRow.created_by_id === input.approverId) {
+        throw new AuthorizationError(
+          "An independent finance approver different from the quote preparer is required.",
+          "self_approval_forbidden",
+        )
+      }
+
+      const updated = await tx.quoteVersion.update({
+        where: { id: input.versionId },
+        data: {
+          lossApprovalStatus: "approved",
+          lossApprovalReason: input.reason,
+          lossApprovedById: input.approverId,
+          lossApprovedAt: now,
+        },
+        include: { chargeLines: { orderBy: { sortOrder: "asc" } } },
+      })
+
+      await tx.auditEvent.create({
+        data: {
+          companyId: lockedParent[0].company_id,
+          actorId: input.approverId,
+          action: "quotes.loss_approved",
+          resourceType: "quote_version",
+          resourceId: updated.id,
+          requestId: input.requestId,
+          metadata: {
+            quoteRequestId: input.quoteId,
+            versionNumber: updated.versionNumber,
+            totalAmountMinor: updated.totalAmountMinor,
+            estimatedCarrierCostMinor: updated.estimatedCarrierCostMinor,
+            reason: input.reason,
           },
         },
       })
@@ -851,10 +1063,14 @@ export class PrismaQuotesRepository implements QuotesRepository {
           id: string
           status: QuoteVersionStatus
           total_amount_minor: number
+          estimated_carrier_cost_minor: number
+          loss_approval_status: LossApprovalStatus
+          loss_approved_by_id: string | null
           valid_until: Date
         }>
       >`
-        SELECT id, status, total_amount_minor, valid_until
+        SELECT id, status, total_amount_minor, estimated_carrier_cost_minor,
+               loss_approval_status, loss_approved_by_id, valid_until
         FROM quote_versions
         WHERE id = ${input.versionId}::uuid
           AND quote_request_id = ${input.quoteId}::uuid
@@ -870,6 +1086,10 @@ export class PrismaQuotesRepository implements QuotesRepository {
         quoteStatus: quoteRow.status,
         versionStatus: versionRow.status,
         totalAmountMinor: versionRow.total_amount_minor,
+        estimatedCarrierCostMinor: versionRow.estimated_carrier_cost_minor,
+        lossApprovalStatus: versionRow.loss_approval_status,
+        lossApprovedById: versionRow.loss_approved_by_id,
+        issuerUserId: input.actorId,
         validUntil: versionRow.valid_until,
         now,
       })
@@ -1204,50 +1424,65 @@ export class PrismaQuotesRepository implements QuotesRepository {
     readonly activeCompanyId: string | null
     readonly includeStaffQueues: boolean
   }): Promise<DashboardSummaryData> {
+    await expireStaleQuotesNow()
     const prisma = getPrismaClient()
     const companyIds = [...input.companyIds]
 
-    const [activeCompany, quotes, bookingCount, openInquiriesCount] = await Promise.all([
-      input.activeCompanyId
-        ? prisma.company.findUnique({
-            where: { id: input.activeCompanyId },
-            select: { name: true },
-          })
-        : Promise.resolve(null),
-      companyIds.length > 0
-        ? prisma.quoteRequest.findMany({
-            where: { companyId: { in: companyIds } },
-            include: quoteInclude,
-            orderBy: { createdAt: "desc" },
-          })
-        : Promise.resolve([] as QuoteRecordWithIncludes[]),
-      companyIds.length > 0
-        ? prisma.booking.count({
-            where: {
-              companyId: { in: companyIds },
-              status: "awaiting_carrier_confirmation",
-            },
-          })
-        : Promise.resolve(0),
-      input.includeStaffQueues
-        ? prisma.publicInquiry.count({
-            where: { status: { in: ["received", "queued", "dispatched", "failed"] } },
-          })
-        : Promise.resolve(undefined),
-    ])
+    const [activeCompany, groupedCounts, recentQuotes, bookingCount, openInquiriesCount] =
+      await Promise.all([
+        input.activeCompanyId
+          ? prisma.company.findUnique({
+              where: { id: input.activeCompanyId },
+              select: { name: true },
+            })
+          : Promise.resolve(null),
+        companyIds.length > 0
+          ? prisma.quoteRequest.groupBy({
+              by: ["status"],
+              where: { companyId: { in: companyIds } },
+              _count: { _all: true },
+            })
+          : Promise.resolve([]),
+        companyIds.length > 0
+          ? prisma.quoteRequest.findMany({
+              where: { companyId: { in: companyIds } },
+              include: quoteInclude,
+              orderBy: { createdAt: "desc" },
+              take: 6,
+            })
+          : Promise.resolve([] as QuoteRecordWithIncludes[]),
+        companyIds.length > 0
+          ? prisma.booking.count({
+              where: {
+                companyId: { in: companyIds },
+                status: "awaiting_carrier_confirmation",
+              },
+            })
+          : Promise.resolve(0),
+        input.includeStaffQueues
+          ? prisma.publicInquiry.count({
+              where: { status: { in: ["received", "queued", "dispatched", "failed"] } },
+            })
+          : Promise.resolve(undefined),
+      ])
 
-    const pendingReviewQuotes = quotes.filter(
-      (q) => q.status === "submitted" || q.status === "in_review",
-    ).length
-    const issuedOffers = quotes.filter((q) => q.status === "quoted").length
-    const acceptedQuotes = quotes.filter((q) => q.status === "accepted").length
+    const countByStatus = new Map<string, number>()
+    let totalQuotes = 0
+    for (const row of groupedCounts) {
+      countByStatus.set(row.status, row._count._all)
+      totalQuotes += row._count._all
+    }
+    const pendingReviewQuotes =
+      (countByStatus.get("submitted") ?? 0) + (countByStatus.get("in_review") ?? 0)
+    const issuedOffers = countByStatus.get("quoted") ?? 0
+    const acceptedQuotes = countByStatus.get("accepted") ?? 0
 
     return {
       roleView: input.roleView,
       activeCompanyId: input.activeCompanyId,
       activeCompanyName: activeCompany?.name ?? null,
       metrics: {
-        totalQuotes: quotes.length,
+        totalQuotes,
         pendingReviewQuotes,
         issuedOffers,
         acceptedQuotes,
@@ -1255,7 +1490,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
         ...(openInquiriesCount !== undefined ? { openInquiries: openInquiriesCount } : {}),
         ...(input.roleView === "staff" ? { assignedCustomers: companyIds.length } : {}),
       },
-      recentQuotes: quotes.slice(0, 6).map(mapQuote),
+      recentQuotes: recentQuotes.map(mapQuote),
     }
   }
 }

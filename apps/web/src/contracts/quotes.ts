@@ -140,6 +140,14 @@ export const acceptQuoteOfferSchema = z.object({
   versionId: z.string().uuid("Select a valid issued quote version."),
 })
 
+export const approveLossQuoteSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Enter a finance approval reason (at least 5 characters).")
+    .max(500),
+})
+
 export type PublicQuoteRequestInput = z.infer<typeof publicQuoteRequestSchema>
 export type CreateQuoteRequestInput = z.infer<typeof createQuoteRequestSchema>
 export type UpdateQuoteDraftInput = z.infer<typeof updateQuoteDraftSchema>
@@ -147,3 +155,4 @@ export type CreateQuoteVersionInput = z.infer<typeof createQuoteVersionSchema>
 export type UpdateQuoteVersionInput = z.infer<typeof updateQuoteVersionSchema>
 export type QuoteChargeLineInput = z.infer<typeof quoteChargeLineInputSchema>
 export type AcceptQuoteOfferInput = z.infer<typeof acceptQuoteOfferSchema>
+export type ApproveLossQuoteInput = z.infer<typeof approveLossQuoteSchema>

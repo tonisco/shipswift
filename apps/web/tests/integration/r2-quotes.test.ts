@@ -528,6 +528,7 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
           method: "PATCH",
           headers: {
             "content-type": "application/json",
+            "idempotency-key": `r2-submit-draft-${suffix}`,
             cookie: cust.cookie,
           },
           body: JSON.stringify({
@@ -545,6 +546,7 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
           method: "PATCH",
           headers: {
             "content-type": "application/json",
+            "idempotency-key": `r2-submit-draft-${suffix}`,
             cookie: cust.cookie,
           },
           body: JSON.stringify({ destination: "Birmingham, UK" }),
@@ -793,6 +795,7 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
         )
         expect(acceptExpiredRes.status).toBe(409)
       } finally {
+        await prisma.outboxEvent.deleteMany({ where: { aggregateId: expQuote.id } })
         await prisma.quoteRequest.deleteMany({ where: { id: expQuote.id } })
       }
 
@@ -805,11 +808,11 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
       } finally {
         await createdWorker.stop()
       }
-      const processedEvents = await prisma.outboxEvent.findMany({
+      const quoteEvents = await prisma.outboxEvent.findMany({
         where: { aggregateId: quoteId },
       })
-      expect(processedEvents.length).toBeGreaterThanOrEqual(3)
-      for (const evt of processedEvents) {
+      expect(quoteEvents.length).toBeGreaterThanOrEqual(3)
+      for (const evt of quoteEvents) {
         expect(evt.status).toBe("processed")
       }
       const deliveryCount = await prisma.emailDelivery.count({
@@ -1018,7 +1021,11 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
       const createRes = await createQuoteRoute(
         new Request("http://localhost:3000/api/v1/quotes", {
           method: "POST",
-          headers: { "content-type": "application/json", cookie: assuredOpsCookie },
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": `r2-ops-create-${suffix}`,
+            cookie: assuredOpsCookie,
+          },
           body: JSON.stringify({
             companyId,
             origin: "Ningbo, CN",
@@ -1151,7 +1158,11 @@ describe("R2 quotes, guest claims, versioned pricing, and idempotent booking int
       const createRes = await createQuoteRoute(
         new Request("http://localhost:3000/api/v1/quotes", {
           method: "POST",
-          headers: { "content-type": "application/json", cookie: formerMember.cookie },
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": `r2-former-create-${suffix}`,
+            cookie: formerMember.cookie,
+          },
           body: JSON.stringify({
             companyId,
             origin: "Busan, KR",

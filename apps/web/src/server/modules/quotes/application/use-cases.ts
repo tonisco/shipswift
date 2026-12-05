@@ -16,6 +16,7 @@ import {
 } from "../../identity/domain/errors"
 import {
   assertCustomerQuoteMutation,
+  assertFinanceLossApproval,
   assertOperationsQuotePricing,
   assertQuoteEditableByCustomer,
   assertQuoteReadAccess,
@@ -23,6 +24,7 @@ import {
   computeVersionTotals,
   generateClaimToken,
   hashClaimToken,
+  isLossMakingVersion,
   projectQuoteForActor,
   type QuoteChargeCategory,
   type QuoteRequestStatus,
@@ -209,6 +211,7 @@ export async function listQuotesForActor(
     const companyIds = input.companyId ? [input.companyId] : user.staffAssignedCompanyIds
     page = await repo.listQuotesForCompanies({
       companyIds,
+      includeUnclaimedSubmitted: user.staffRole === "operations" && !input.companyId,
       status: input.status,
       search: trimmedSearch,
       cursor: parsedCursor,
@@ -295,6 +298,22 @@ export async function createCompanyQuoteRequest(
   }
 
   const trimmedKey = input.idempotencyKey?.trim()
+  if (input.submitImmediately) {
+    if (!trimmedKey || trimmedKey.length < 8 || trimmedKey.length > 160) {
+      throw new ValidationError(
+        "A valid Idempotency-Key header is required when submitting a quote request.",
+        {
+          idempotencyKey: ["Provide an Idempotency-Key header between 8 and 160 characters."],
+        },
+      )
+    }
+  } else if (trimmedKey && (trimmedKey.length < 8 || trimmedKey.length > 160)) {
+    throw new ValidationError("Idempotency-Key must be between 8 and 160 characters.", {
+      idempotencyKey: ["Provide an Idempotency-Key header between 8 and 160 characters."],
+    })
+  }
+
+  const scopedKey = trimmedKey ? `${user.userId}:${targetCompanyId}:${trimmedKey}` : undefined
   const result = await repo.createCompanyQuoteRequestAtomic({
     companyId: targetCompanyId,
     createdById: user.userId,
@@ -304,8 +323,8 @@ export async function createCompanyQuoteRequest(
     preferredDate: parsePreferredDate(input.preferredDate),
     submitImmediately: input.submitImmediately,
     cargo: normalizedCargo,
-    ...(trimmedKey
-      ? { idempotencyKey: trimmedKey, requestHash: hashRequestPayload(normalizedPayload) }
+    ...(scopedKey
+      ? { idempotencyKey: scopedKey, requestHash: hashRequestPayload(normalizedPayload) }
       : {}),
     requestId: input.requestId,
   })
@@ -326,7 +345,7 @@ export async function getQuoteDetailForActor(
   if (!quote) {
     throw new NotFoundError("Quote request not found.")
   }
-  assertQuoteReadAccess(user, quote.companyId)
+  assertQuoteReadAccess(user, quote.companyId, quote.status)
   return projectQuoteForActor(quote, user)
 }
 
@@ -341,41 +360,81 @@ export async function updateQuoteDraftForCustomer(
     readonly preferredDate?: string | null
     readonly submit?: boolean
     readonly cargo?: CargoPersistenceInput
+    readonly idempotencyKey?: string
     readonly requestId: string
   },
 ): Promise<QuoteRequestView> {
   const user = assertSessionAssured(actor)
+  const trimmedKey = input.idempotencyKey?.trim()
+  if (input.submit) {
+    if (!trimmedKey || trimmedKey.length < 8 || trimmedKey.length > 160) {
+      throw new ValidationError(
+        "A valid Idempotency-Key header is required when submitting a quote draft.",
+        {
+          idempotencyKey: ["Provide an Idempotency-Key header between 8 and 160 characters."],
+        },
+      )
+    }
+  } else if (trimmedKey && (trimmedKey.length < 8 || trimmedKey.length > 160)) {
+    throw new ValidationError("Idempotency-Key must be between 8 and 160 characters.", {
+      idempotencyKey: ["Provide an Idempotency-Key header between 8 and 160 characters."],
+    })
+  }
+
   const existing = await repo.getQuoteById(quoteId)
   if (!existing) {
     throw new NotFoundError("Quote request not found.")
   }
 
   assertCustomerQuoteMutation(user, existing.companyId)
-  assertQuoteEditableByCustomer(existing.status)
+  if (!trimmedKey) {
+    assertQuoteEditableByCustomer(existing.status)
+  }
 
   const nextOrigin = input.origin?.trim() ?? existing.origin
   const nextDestination = input.destination?.trim() ?? existing.destination
   assertRouteDistinct(nextOrigin, nextDestination)
 
+  const normalizedCargo = input.cargo
+    ? {
+        goodsDescription: input.cargo.goodsDescription.trim(),
+        packageCount: input.cargo.packageCount,
+        grossWeightKg: input.cargo.grossWeightKg,
+        lengthCm: input.cargo.lengthCm,
+        widthCm: input.cargo.widthCm,
+        heightCm: input.cargo.heightCm,
+      }
+    : undefined
+
+  const requestHash = trimmedKey
+    ? hashRequestPayload({
+        quoteId,
+        origin: input.origin?.trim() ?? null,
+        destination: input.destination?.trim() ?? null,
+        service: input.service ?? null,
+        preferredDate: input.preferredDate ?? null,
+        submit: Boolean(input.submit),
+        cargo: normalizedCargo ?? null,
+      })
+    : undefined
+
   const updated = await repo.updateQuoteDraftAtomic({
     quoteId,
     actorId: user.userId,
+    companyId: existing.companyId ?? undefined,
     origin: input.origin?.trim(),
     destination: input.destination?.trim(),
     service: input.service,
     preferredDate:
       input.preferredDate !== undefined ? parsePreferredDate(input.preferredDate) : undefined,
     submit: input.submit,
-    cargo: input.cargo
+    cargo: normalizedCargo,
+    ...(trimmedKey && requestHash
       ? {
-          goodsDescription: input.cargo.goodsDescription.trim(),
-          packageCount: input.cargo.packageCount,
-          grossWeightKg: input.cargo.grossWeightKg,
-          lengthCm: input.cargo.lengthCm,
-          widthCm: input.cargo.widthCm,
-          heightCm: input.cargo.heightCm,
+          idempotencyKey: `${user.userId}:${existing.companyId ?? "none"}:${quoteId}:${trimmedKey}`,
+          requestHash,
         }
-      : undefined,
+      : {}),
     requestId: input.requestId,
   })
 
@@ -487,6 +546,41 @@ export async function updateQuoteOfferVersion(
     customerNote: input.customerNote !== undefined ? input.customerNote?.trim() || null : undefined,
     internalNote: input.internalNote !== undefined ? input.internalNote?.trim() || null : undefined,
     chargeLines: lines,
+    requestId: input.requestId,
+  })
+}
+
+export async function approveLossMakingQuoteVersionForFinance(
+  repo: QuotesRepository,
+  actor: ActorSessionContext | null,
+  quoteId: string,
+  versionId: string,
+  input: { readonly reason: string; readonly requestId: string },
+): Promise<QuoteVersionPublic> {
+  const user = assertSessionAssured(actor)
+  const existing = await repo.getQuoteById(quoteId)
+  if (!existing) {
+    throw new NotFoundError("Quote request not found.")
+  }
+
+  const version = existing.versions.find((v) => v.id === versionId)
+  if (!version) {
+    throw new NotFoundError("Quote version not found.")
+  }
+
+  assertFinanceLossApproval(user, existing.companyId, version.createdById)
+  if (!isLossMakingVersion(version.totalAmountMinor, version.estimatedCarrierCostMinor)) {
+    throw new ConflictError(
+      "Only loss-making quote versions (selling total below estimated carrier cost) require finance loss approval.",
+      "loss_approval_not_required",
+    )
+  }
+
+  return repo.approveQuoteVersionLossAtomic({
+    quoteId,
+    versionId,
+    approverId: user.userId,
+    reason: input.reason.trim(),
     requestId: input.requestId,
   })
 }

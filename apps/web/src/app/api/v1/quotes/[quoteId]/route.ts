@@ -34,8 +34,10 @@ export async function PATCH(
       assertValidUuid(quoteId, "quoteId")
       const actor = await resolveServerActor(request.headers)
       const body = await parseJsonBody(request, updateQuoteDraftSchema)
+      const idempotencyKey = request.headers.get("idempotency-key") ?? undefined
       const updated = await updateQuoteDraftForCustomer(createQuotesRepo(), actor, quoteId, {
         ...body,
+        idempotencyKey,
         requestId,
       })
       return NextResponse.json({ data: updated }, { status: 200 })
