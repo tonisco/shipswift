@@ -5,13 +5,15 @@ import {
   registerOutboxWorker,
   WORKER_QUEUES,
 } from "@/server/jobs/outbox"
-import type {
-  JobLogger,
-  JobMessage,
-  JobPublisher,
-  JobWorker,
-  OutboxRecord,
-  OutboxStore,
+import {
+  computeOutboxRetryDelaySeconds,
+  DEFAULT_MAX_DISPATCH_ATTEMPTS,
+  type JobLogger,
+  type JobMessage,
+  type JobPublisher,
+  type JobWorker,
+  type OutboxRecord,
+  type OutboxStore,
 } from "@/server/jobs/ports"
 
 describe("outbox orchestration with fake ports", () => {
@@ -207,5 +209,14 @@ describe("outbox orchestration with fake ports", () => {
 
     expect(failedCalls).toEqual([{ eventId: "evt-fail", message: "Simulated handler boom" }])
     expect(markedFailed).toEqual([{ eventId: "evt-fail", message: "Simulated handler boom" }])
+  })
+
+  it("computes bounded exponential retry delays for failed outbox dispatches", () => {
+    expect(DEFAULT_MAX_DISPATCH_ATTEMPTS).toBe(15)
+    expect(computeOutboxRetryDelaySeconds(1)).toBe(30)
+    expect(computeOutboxRetryDelaySeconds(2)).toBe(60)
+    expect(computeOutboxRetryDelaySeconds(3)).toBe(120)
+    expect(computeOutboxRetryDelaySeconds(20)).toBe(1920)
+    expect(computeOutboxRetryDelaySeconds(5, { disableBackoff: true })).toBe(0)
   })
 })
