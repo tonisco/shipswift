@@ -6,7 +6,7 @@ import { createIdentityRepo, createInvitationNotifier } from "@/server/compositi
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
 import {
   createCompanyInvitation,
-  listCompanyInvitations,
+  listCompanyInvitationsPage,
 } from "@/server/modules/identity/application/use-cases"
 
 export async function GET(
@@ -17,8 +17,21 @@ export async function GET(
     const { companyId } = await context.params
     assertValidUuid(companyId, "companyId")
     const actor = await resolveServerActor(request.headers)
-    const invitations = await listCompanyInvitations(createIdentityRepo(), actor, companyId)
-    return NextResponse.json({ data: invitations, page: { nextCursor: null } }, { status: 200 })
+    const url = new URL(request.url)
+    const limitParam = url.searchParams.get("limit")
+    const parsedLimit = limitParam ? Number(limitParam) : undefined
+    const limit =
+      parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined
+    const cursor = url.searchParams.get("cursor")
+
+    const page = await listCompanyInvitationsPage(createIdentityRepo(), actor, companyId, {
+      limit,
+      cursor,
+    })
+    return NextResponse.json(
+      { data: page.items, page: { nextCursor: page.nextCursor } },
+      { status: 200 },
+    )
   })
 }
 
