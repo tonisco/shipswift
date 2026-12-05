@@ -96,6 +96,9 @@ export interface FulfilmentRepository {
     readonly deliveryAddressId?: string
     readonly collectionAddress?: AddressSnapshot
     readonly deliveryAddress?: AddressSnapshot
+    readonly agreedSellingMinor?: number
+    readonly estimatedCostMinor?: number
+    readonly isStaffReprice?: boolean
     readonly requestId: string
   }): Promise<BookingInternal>
 
@@ -180,6 +183,18 @@ export interface FulfilmentRepository {
     readonly idempotentReplay: boolean
   }>
 
+  updateCargoInvoiceAtomic(input: {
+    readonly shipmentId: string
+    readonly invoiceId: string
+    readonly declaredCartonCount?: number
+    readonly goodsSummary?: string
+    readonly declaredValueMinor?: number
+    readonly currency?: string
+    readonly submit?: boolean
+    readonly actorId: string
+    readonly requestId: string
+  }): Promise<CargoInvoiceView>
+
   recordIntakeInspectionAtomic(input: {
     readonly shipmentId: string
     readonly cargoInvoiceId: string
@@ -200,6 +215,7 @@ export interface FulfilmentRepository {
 
   listPickupsForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly isStaff?: boolean
     readonly status?: PickupStatus
     readonly limit: number
     readonly cursor?: FulfilmentListCursor | null
@@ -296,6 +312,11 @@ export interface FulfilmentRepository {
   }>
 
   listAddressesForCompanies(companyIds: readonly string[]): Promise<readonly AddressView[]>
+  listAddressesForCompaniesPage(input: {
+    readonly companyIds: readonly string[]
+    readonly limit: number
+    readonly cursor?: FulfilmentListCursor | null
+  }): Promise<{ readonly items: readonly AddressView[]; readonly nextCursor: string | null }>
   findAddressById(addressId: string): Promise<AddressView | null>
   createAddressAtomic(input: {
     readonly companyId: string
@@ -347,6 +368,11 @@ export interface FulfilmentRepository {
   }): Promise<{ readonly updatedCount: number }>
 
   listCarriers(status?: CarrierStatus): Promise<readonly CarrierView[]>
+  listCarriersPage(input: {
+    readonly status?: CarrierStatus
+    readonly limit: number
+    readonly cursor?: FulfilmentListCursor | null
+  }): Promise<{ readonly items: readonly CarrierView[]; readonly nextCursor: string | null }>
   findCarrierById(carrierId: string): Promise<CarrierView | null>
   createCarrierAtomic(input: {
     readonly name: string
@@ -405,6 +431,7 @@ export interface FulfilmentRepository {
 
   getFulfilmentOverviewForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly userId: string
     readonly isStaff: boolean
   }): Promise<{
     readonly totalShipments: number

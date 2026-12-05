@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { getServerEnv } from "../../../config/env"
 import { getPgPool } from "../../../infrastructure/db"
 import { DEFAULT_CARRIER_CONFIRMATION_SLA_MINUTES } from "../domain/fulfilment"
 
@@ -17,11 +18,11 @@ export async function detectOverdueCarrierConfirmationsPg(
 ): Promise<number> {
   if (input.companyIds && input.companyIds.length === 0) return 0
   const now = input.now ?? new Date()
-  const parsedEnv = Number(process.env.CARRIER_CONFIRMATION_SLA_MINUTES)
+  const configuredSla = getServerEnv().CARRIER_CONFIRMATION_SLA_MINUTES
   const slaMinutes =
     input.olderThanMinutes ??
-    (Number.isFinite(parsedEnv) && parsedEnv > 0
-      ? parsedEnv
+    (Number.isFinite(configuredSla) && configuredSla > 0
+      ? configuredSla
       : DEFAULT_CARRIER_CONFIRMATION_SLA_MINUTES)
   const cutoff = new Date(now.getTime() - slaMinutes * 60_000)
 

@@ -478,4 +478,19 @@ describe("R3 fulfilment domain policy", () => {
       }),
     ).toBe(true)
   })
+
+  it("advances shipment status when a delayed historical event has a higher rank without regressing lastMilestoneAt", () => {
+    const t2 = new Date("2026-12-10T12:00:00Z")
+    const t1 = new Date("2026-12-10T08:00:00Z")
+
+    const delayedHigherRank = resolveShipmentEventTransition({
+      currentStatus: "awaiting_pickup",
+      nextStatus: "in_transit",
+      occurredAt: t1,
+      lastMilestoneAt: t2,
+    })
+
+    expect(delayedHigherRank.effectiveStatus).toBe("in_transit")
+    expect(delayedHigherRank.effectiveLastMilestoneAt).toEqual(t2)
+  })
 })

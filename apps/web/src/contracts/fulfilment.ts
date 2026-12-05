@@ -92,6 +92,8 @@ export const updateBookingDetailsSchema = z.object({
   deliveryAddressId: z.string().uuid().optional(),
   collectionAddress: addressSnapshotSchema.optional(),
   deliveryAddress: addressSnapshotSchema.optional(),
+  agreedSellingMinor: z.number().int().nonnegative().optional(),
+  estimatedCostMinor: z.number().int().nonnegative().optional(),
 })
 
 export const confirmBookingSchema = z.object({
@@ -106,11 +108,16 @@ export const rejectBookingSchema = z.object({
   reason: z.string().trim().min(5, "Provide a carrier rejection reason.").max(1000),
 })
 
-export const createBookingAmendmentSchema = z.object({
-  requestedPickupDate: z.string().trim().max(40).nullable().optional(),
-  requestedDestination: z.string().trim().min(2).max(120).nullable().optional(),
-  reason: z.string().trim().min(5, "Explain why this amendment is requested.").max(1000),
-})
+export const createBookingAmendmentSchema = z
+  .object({
+    requestedPickupDate: z.string().trim().max(40).nullable().optional(),
+    requestedDestination: z.string().trim().min(2).max(120).nullable().optional(),
+    reason: z.string().trim().min(5, "Explain why this amendment is requested.").max(1000),
+  })
+  .refine((value) => Boolean(value.requestedPickupDate || value.requestedDestination), {
+    message: "Provide a requested pickup date or destination.",
+    path: ["requestedPickupDate"],
+  })
 
 export const createBookingCancellationSchema = z.object({
   reason: z.string().trim().min(5, "Explain why cancellation is requested.").max(1000),
@@ -168,6 +175,34 @@ export const createCargoInvoiceSchema = z.object({
   submitImmediately: z.boolean().default(true),
   replacesInvoiceId: z.string().uuid().optional(),
 })
+
+export const updateCargoInvoiceSchema = z
+  .object({
+    declaredCartonCount: z
+      .number()
+      .int("Declared carton count must be a whole number.")
+      .min(1, "Declare at least 1 carton.")
+      .max(100000)
+      .optional(),
+    goodsSummary: z.string().trim().min(2, "Describe the cargo goods.").max(300).optional(),
+    declaredValueMinor: z.number().int().min(0).max(1_000_000_000).optional(),
+    currency: z
+      .string()
+      .trim()
+      .length(3)
+      .transform((val) => val.toUpperCase())
+      .optional(),
+    submit: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.declaredCartonCount !== undefined ||
+      value.goodsSummary !== undefined ||
+      value.declaredValueMinor !== undefined ||
+      value.currency !== undefined ||
+      value.submit !== undefined,
+    { message: "Provide at least one cargo invoice update field." },
+  )
 
 export const recordIntakeInspectionSchema = z.object({
   cargoInvoiceId: z.string().uuid("Select a valid cargo invoice."),

@@ -193,6 +193,8 @@ export interface PickupView {
   readonly contactPhone: string | null
   readonly instructions: string | null
   readonly status: PickupStatus
+  readonly latestCargoInvoiceStatus?: CargoInvoiceStatus | null
+  readonly latestCargoInvoiceReference?: string | null
   readonly createdAt: Date
   readonly updatedAt: Date
 }
@@ -714,8 +716,10 @@ export function resolveShipmentEventTransition(input: {
     input.lastMilestoneAt !== null && input.occurredAt.getTime() < input.lastMilestoneAt.getTime()
 
   if (isDelayedHistoricalEvent) {
+    const advancesStatus =
+      SHIPMENT_PROGRESS_RANK[input.nextStatus] > SHIPMENT_PROGRESS_RANK[input.currentStatus]
     return {
-      effectiveStatus: input.currentStatus,
+      effectiveStatus: advancesStatus ? input.nextStatus : input.currentStatus,
       effectiveLastMilestoneAt: input.lastMilestoneAt,
     }
   }

@@ -9,6 +9,7 @@ export const createAddressSchema = z.object({
   postalCode: z.string().trim().max(30).nullable().optional(),
   country: z.string().trim().min(2, "Enter a country.").max(100),
   phone: z.string().trim().max(40).nullable().optional(),
+  companyId: z.string().uuid().optional(),
 })
 
 export const updateAddressSchema = z.object({

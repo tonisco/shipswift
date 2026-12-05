@@ -7,7 +7,12 @@ import {
   isStaffAssignedToCompany,
   isStaffRole,
 } from "../../identity/domain/access"
-import { AuthorizationError, NotFoundError, ValidationError } from "../../identity/domain/errors"
+import {
+  AuthorizationError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from "../../identity/domain/errors"
 import {
   type AddressSnapshot,
   type AddressView,
@@ -197,6 +202,8 @@ export async function updateBookingDetailsForActor(
     readonly deliveryAddressId?: string
     readonly collectionAddress?: AddressSnapshot
     readonly deliveryAddress?: AddressSnapshot
+    readonly agreedSellingMinor?: number
+    readonly estimatedCostMinor?: number
     readonly requestId: string
   },
 ): Promise<BookingView> {
@@ -205,7 +212,28 @@ export async function updateBookingDetailsForActor(
   if (!existing) {
     throw new NotFoundError("Booking not found.")
   }
-  assertBookingCustomerWriteAccess(assured, existing.companyId)
+
+  const hasPricingUpdate =
+    input.agreedSellingMinor !== undefined || input.estimatedCostMinor !== undefined
+  let isStaffReprice = false
+  if (isStaffRole(assured.staffRole)) {
+    assertBookingOperationsWriteAccess(assured, existing.companyId)
+    if (
+      existing.replacesBookingId === null ||
+      existing.status !== "awaiting_carrier_confirmation"
+    ) {
+      throw new ConflictError(
+        "Operations staff can only reprice unconfirmed replacement bookings.",
+        "replacement_reprice_not_allowed",
+      )
+    }
+    isStaffReprice = true
+  } else {
+    if (hasPricingUpdate) {
+      throw new AuthorizationError("Only operations staff can reprice a replacement booking.")
+    }
+    assertBookingCustomerWriteAccess(assured, existing.companyId)
+  }
 
   const updated = await repo.updateBookingDetailsAtomic({
     bookingId,
@@ -222,6 +250,9 @@ export async function updateBookingDetailsForActor(
     deliveryAddressId: input.deliveryAddressId,
     collectionAddress: input.collectionAddress,
     deliveryAddress: input.deliveryAddress,
+    agreedSellingMinor: input.agreedSellingMinor,
+    estimatedCostMinor: input.estimatedCostMinor,
+    isStaffReprice,
     requestId: input.requestId,
   })
 
@@ -250,6 +281,35 @@ export async function confirmBookingForStaff(
   }
   const ops = assertBookingOperationsWriteAccess(assured, existing.companyId)
 
+  const estimatedArrivalAt =
+    parseOptionalDate(input.estimatedArrivalAt, "estimatedArrivalAt") ?? null
+
+  const cleanKey = input.idempotencyKey?.trim() || null
+  const requestHash = cleanKey
+    ? hashPayload({
+        bookingId,
+        carrierId: input.carrierId,
+        carrierReference: input.carrierReference.trim(),
+        estimatedArrivalAt: estimatedArrivalAt?.toISOString() ?? null,
+        nextMilestone: input.nextMilestone ?? null,
+      })
+    : null
+
+  if (existing.status === "confirmed" && existing.shipmentId) {
+    return repo.confirmBookingAtomic({
+      bookingId,
+      carrierId: input.carrierId,
+      carrierReference: input.carrierReference.trim(),
+      estimatedArrivalAt,
+      nextMilestone: input.nextMilestone?.trim() || null,
+      notes: input.notes?.trim() || null,
+      actorId: ops.userId,
+      idempotencyKey: cleanKey,
+      requestHash,
+      requestId: input.requestId,
+    })
+  }
+
   const carrier = await repo.findCarrierById(input.carrierId)
   if (!carrier) {
     throw new NotFoundError("Selected carrier was not found.")
@@ -270,20 +330,6 @@ export async function confirmBookingForStaff(
     destination: existing.destination,
     service: existing.service,
   })
-
-  const estimatedArrivalAt =
-    parseOptionalDate(input.estimatedArrivalAt, "estimatedArrivalAt") ?? null
-
-  const cleanKey = input.idempotencyKey?.trim() || null
-  const requestHash = cleanKey
-    ? hashPayload({
-        bookingId,
-        carrierId: input.carrierId,
-        carrierReference: input.carrierReference.trim(),
-        estimatedArrivalAt: estimatedArrivalAt?.toISOString() ?? null,
-        nextMilestone: input.nextMilestone ?? null,
-      })
-    : null
 
   return repo.confirmBookingAtomic({
     bookingId,
@@ -439,6 +485,11 @@ export async function updateShipmentAssignmentForStaff(
     if (!carrier) {
       throw new NotFoundError("Selected carrier not found.")
     }
+    if (carrier.status !== "active") {
+      throw new ValidationError("Select an active carrier.", {
+        carrierId: ["Paused carriers cannot be assigned to shipments."],
+      })
+    }
   }
 
   const updated = await repo.updateShipmentAssignmentAtomic({
@@ -525,6 +576,47 @@ export async function createCargoInvoiceForActor(
   })
 }
 
+export async function updateCargoInvoiceForActor(
+  repo: FulfilmentRepository,
+  actor: ActorSessionContext | null,
+  shipmentId: string,
+  invoiceId: string,
+  input: {
+    readonly declaredCartonCount?: number
+    readonly goodsSummary?: string
+    readonly declaredValueMinor?: number
+    readonly currency?: string
+    readonly submit?: boolean
+    readonly requestId: string
+  },
+): Promise<CargoInvoiceView> {
+  const assured = assertSessionAssured(actor)
+  const shipment = await repo.findShipmentById(shipmentId)
+  if (!shipment) {
+    throw new NotFoundError("Shipment not found.")
+  }
+
+  const access = resolveShipmentAccess(assured, shipment)
+  if (access.kind === "customer" && !access.partyRoles.includes("sender")) {
+    throw new AuthorizationError("Only the shipment sender can update a cargo invoice.")
+  }
+  if (access.kind === "staff" && assured.staffRole !== "operations") {
+    throw new AuthorizationError("Operations staff permission is required.")
+  }
+
+  return repo.updateCargoInvoiceAtomic({
+    shipmentId,
+    invoiceId,
+    declaredCartonCount: input.declaredCartonCount,
+    goodsSummary: input.goodsSummary?.trim(),
+    declaredValueMinor: input.declaredValueMinor,
+    currency: input.currency,
+    submit: input.submit,
+    actorId: assured.userId,
+    requestId: input.requestId,
+  })
+}
+
 export async function recordIntakeInspectionForStaff(
   repo: FulfilmentRepository,
   actor: ActorSessionContext | null,
@@ -593,6 +685,7 @@ export async function listPickupsForActor(
   const cursor = options.cursor ? decodeCursor(options.cursor) : null
   return repo.listPickupsForCompanies({
     companyIds: scope.companyIds,
+    isStaff: scope.isStaff,
     status: options.status,
     limit,
     cursor,
@@ -609,7 +702,15 @@ export async function getPickupForActor(
   if (!pickup) {
     throw new NotFoundError("Pickup not found.")
   }
-  assertBookingReadAccess(assured, pickup.companyId)
+  const shipment = await repo.findShipmentById(pickup.shipmentId)
+  if (shipment) {
+    const access = resolveShipmentAccess(assured, shipment)
+    if (access.kind === "customer" && !access.partyRoles.includes("sender")) {
+      throw new AuthorizationError("Only the shipment sender can view pickup schedules.")
+    }
+  } else {
+    assertBookingReadAccess(assured, pickup.companyId)
+  }
   return pickup
 }
 
@@ -685,7 +786,17 @@ export async function updatePickupForActor(
     throw new NotFoundError("Pickup not found.")
   }
 
-  const role = assertBookingReadAccess(assured, existing.companyId)
+  const shipment = await repo.findShipmentById(existing.shipmentId)
+  let role: "staff" | "customer"
+  if (shipment) {
+    const access = resolveShipmentAccess(assured, shipment)
+    if (access.kind === "customer" && !access.partyRoles.includes("sender")) {
+      throw new AuthorizationError("Only the shipment sender can update pickup schedules.")
+    }
+    role = access.kind
+  } else {
+    role = assertBookingReadAccess(assured, existing.companyId)
+  }
   if (role === "staff" && assured.staffRole !== "operations") {
     throw new AuthorizationError("Operations staff permission is required to update pickups.")
   }
@@ -927,6 +1038,24 @@ export async function listAddressesForActor(
   return repo.listAddressesForCompanies(scope.companyIds)
 }
 
+export async function listAddressesPageForActor(
+  repo: FulfilmentRepository,
+  actor: ActorSessionContext | null,
+  options: {
+    readonly limit?: number
+    readonly cursor?: string | null
+  } = {},
+): Promise<{ readonly items: readonly AddressView[]; readonly nextCursor: string | null }> {
+  const scope = resolveActorScopedCompanies(actor)
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100)
+  const cursor = options.cursor ? decodeCursor(options.cursor) : null
+  return repo.listAddressesForCompaniesPage({
+    companyIds: scope.companyIds,
+    limit,
+    cursor,
+  })
+}
+
 export async function createAddressForActor(
   repo: FulfilmentRepository,
   actor: ActorSessionContext | null,
@@ -939,11 +1068,18 @@ export async function createAddressForActor(
     readonly postalCode?: string | null
     readonly country: string
     readonly phone?: string | null
+    readonly companyId?: string
     readonly requestId: string
   },
 ): Promise<AddressView> {
   const scope = resolveActorScopedCompanies(actor)
-  const targetCompanyId = scope.activeCompanyId ?? scope.companyIds[0]
+  let targetCompanyId = scope.activeCompanyId ?? scope.companyIds[0]
+  if (input.companyId) {
+    if (!scope.companyIds.includes(input.companyId)) {
+      throw new AuthorizationError("Cannot create an address for an unassigned company.")
+    }
+    targetCompanyId = input.companyId
+  }
   if (!targetCompanyId) {
     throw new AuthorizationError("No active company available for address creation.")
   }
@@ -1077,6 +1213,25 @@ export async function listCarriersForActor(
 ): Promise<readonly CarrierView[]> {
   assertOperationsActor(actor)
   return repo.listCarriers(status)
+}
+
+export async function listCarriersPageForActor(
+  repo: FulfilmentRepository,
+  actor: ActorSessionContext | null,
+  options: {
+    readonly status?: CarrierStatus
+    readonly limit?: number
+    readonly cursor?: string | null
+  } = {},
+): Promise<{ readonly items: readonly CarrierView[]; readonly nextCursor: string | null }> {
+  assertOperationsActor(actor)
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100)
+  const cursor = options.cursor ? decodeCursor(options.cursor) : null
+  return repo.listCarriersPage({
+    status: options.status,
+    limit,
+    cursor,
+  })
 }
 
 export async function createCarrierForStaff(
@@ -1223,16 +1378,67 @@ export async function getFulfilmentOverviewForActor(
   readonly unreadNotifications: number
   readonly recentShipments: readonly ShipmentView[]
 }> {
-  const scope = resolveActorScopedCompanies(actor)
-  if (scope.isStaff) {
-    await repo.detectOverdueCarrierConfirmationsAtomic({ companyIds: scope.companyIds })
+  const assured = assertSessionAssured(actor)
+  const loadUnreadCount = async () =>
+    (await repo.listNotificationsForUser({ userId: assured.userId, limit: 1 })).unreadCount
+
+  if (isStaffRole(assured.staffRole)) {
+    if (assured.staffRole === "config_admin") {
+      return {
+        totalShipments: 0,
+        activeShipments: 0,
+        deliveredShipments: 0,
+        openPickups: 0,
+        pendingBookingChanges: 0,
+        openExceptions: 0,
+        unreadNotifications: await loadUnreadCount(),
+        recentShipments: [],
+      }
+    }
+    if (assured.staffRole === "operations") {
+      await repo.detectOverdueCarrierConfirmationsAtomic({
+        companyIds: assured.staffAssignedCompanyIds,
+      })
+    }
+    const summary = await repo.getFulfilmentOverviewForCompanies({
+      companyIds: assured.staffAssignedCompanyIds,
+      userId: assured.userId,
+      isStaff: true,
+    })
+    return {
+      ...summary,
+      recentShipments: summary.recentShipments.map((s) => projectShipmentForActor(s, assured)),
+    }
   }
+
+  const activeMemberships = assured.memberships.filter((m) => m.status === "active")
+  const firstMembership = activeMemberships[0]
+  if (!firstMembership) {
+    return {
+      totalShipments: 0,
+      activeShipments: 0,
+      deliveredShipments: 0,
+      openPickups: 0,
+      pendingBookingChanges: 0,
+      openExceptions: 0,
+      unreadNotifications: await loadUnreadCount(),
+      recentShipments: [],
+    }
+  }
+
+  const activeCompanyId =
+    assured.activeCompanyId &&
+    activeMemberships.some((m) => m.companyId === assured.activeCompanyId)
+      ? assured.activeCompanyId
+      : firstMembership.companyId
+
   const summary = await repo.getFulfilmentOverviewForCompanies({
-    companyIds: scope.companyIds,
-    isStaff: scope.isStaff,
+    companyIds: [activeCompanyId],
+    userId: assured.userId,
+    isStaff: false,
   })
   return {
     ...summary,
-    recentShipments: summary.recentShipments.map((s) => projectShipmentForActor(s, scope.assured)),
+    recentShipments: summary.recentShipments.map((s) => projectShipmentForActor(s, assured)),
   }
 }

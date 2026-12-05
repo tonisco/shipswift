@@ -25,6 +25,7 @@ import {
   type BookingChangeType,
   type BookingInternal,
   type BookingStatus,
+  type CargoInvoiceStatus,
   type CargoInvoiceView,
   type CarrierStatus,
   type CarrierView,
@@ -225,8 +226,17 @@ function mapBooking(row: BookingWithIncludes): BookingInternal {
 }
 
 function mapPickup(
-  row: Prisma.PickupGetPayload<{ include: { shipment: { select: { reference: true } } } }>,
+  row: Prisma.PickupGetPayload<{ include: { shipment: { select: { reference: true } } } }> & {
+    shipment: {
+      reference: string
+      cargoInvoices?: readonly {
+        readonly status: CargoInvoiceStatus
+        readonly reference: string
+      }[]
+    }
+  },
 ): PickupView {
+  const latestInvoice = row.shipment.cargoInvoices?.[0] ?? null
   return {
     id: row.id,
     reference: row.reference,
@@ -247,6 +257,8 @@ function mapPickup(
     contactPhone: row.contactPhone,
     instructions: row.instructions,
     status: row.status,
+    latestCargoInvoiceStatus: latestInvoice?.status ?? null,
+    latestCargoInvoiceReference: latestInvoice?.reference ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -485,6 +497,58 @@ async function createInAppNotificationsForCompany(
   }
 }
 
+async function resolveShipmentNotificationTargets(
+  tx: Prisma.TransactionClient,
+  input: {
+    readonly shipmentId: string
+    readonly fallbackCompanyId: string
+    readonly roles?: readonly ShipmentPartyRole[]
+  },
+): Promise<
+  ReadonlyArray<{
+    readonly companyId: string
+    readonly companyName: string
+    readonly primaryRecipientEmail: string | null
+    readonly memberUserIds: readonly string[]
+  }>
+> {
+  const activeParties = await tx.shipmentParty.findMany({
+    where: { shipmentId: input.shipmentId, active: true },
+    select: { companyId: true, role: true },
+  })
+
+  const matchingCompanyIds =
+    activeParties.length === 0
+      ? [input.fallbackCompanyId]
+      : [
+          ...new Set(
+            activeParties
+              .filter((party) => !input.roles || input.roles.includes(party.role))
+              .map((party) => party.companyId),
+          ),
+        ]
+
+  const finalCompanyIds =
+    matchingCompanyIds.length > 0 ? matchingCompanyIds : [input.fallbackCompanyId]
+  const seenUserIds = new Set<string>()
+  const targets = []
+  for (const companyId of finalCompanyIds) {
+    const resolved = await resolveActiveCompanyEmailAndRecipients(tx, companyId)
+    const uniqueUserIds = resolved.memberUserIds.filter((uid) => {
+      if (seenUserIds.has(uid)) return false
+      seenUserIds.add(uid)
+      return true
+    })
+    targets.push({
+      companyId,
+      companyName: resolved.companyName,
+      primaryRecipientEmail: resolved.primaryRecipientEmail,
+      memberUserIds: uniqueUserIds,
+    })
+  }
+  return targets
+}
+
 async function lockAndCheckIdempotency<T>(
   tx: Prisma.TransactionClient,
   scopeKey: string,
@@ -570,26 +634,32 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     const search = input.search?.trim()
     const rows = await prisma.booking.findMany({
       where: {
-        companyId: { in: [...input.companyIds] },
-        ...(input.status ? { status: input.status } : {}),
-        ...(search
-          ? {
-              OR: [
-                { reference: { contains: search, mode: "insensitive" } },
-                { origin: { contains: search, mode: "insensitive" } },
-                { destination: { contains: search, mode: "insensitive" } },
-                { carrierReference: { contains: search, mode: "insensitive" } },
-              ],
-            }
-          : {}),
-        ...(input.cursor
-          ? {
-              OR: [
-                { createdAt: { lt: input.cursor.createdAt } },
-                { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-              ],
-            }
-          : {}),
+        AND: [
+          { companyId: { in: [...input.companyIds] } },
+          ...(input.status ? [{ status: input.status }] : []),
+          ...(search
+            ? [
+                {
+                  OR: [
+                    { reference: { contains: search, mode: "insensitive" as const } },
+                    { origin: { contains: search, mode: "insensitive" as const } },
+                    { destination: { contains: search, mode: "insensitive" as const } },
+                    { carrierReference: { contains: search, mode: "insensitive" as const } },
+                  ],
+                },
+              ]
+            : []),
+          ...(input.cursor
+            ? [
+                {
+                  OR: [
+                    { createdAt: { lt: input.cursor.createdAt } },
+                    { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
       },
       include: bookingInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -626,6 +696,9 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     readonly deliveryAddressId?: string
     readonly collectionAddress?: AddressSnapshot
     readonly deliveryAddress?: AddressSnapshot
+    readonly agreedSellingMinor?: number
+    readonly estimatedCostMinor?: number
+    readonly isStaffReprice?: boolean
     readonly requestId: string
   }): Promise<BookingInternal> {
     const prisma = getPrismaClient()
@@ -635,7 +708,19 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         include: { shipment: { select: { id: true, status: true } } },
       })
       if (!booking) throw new NotFoundError("Booking not found.")
-      assertBookingChangeAllowed(booking.status, booking.shipment?.status)
+      if (input.isStaffReprice) {
+        if (
+          booking.replacesBookingId === null ||
+          booking.status !== "awaiting_carrier_confirmation"
+        ) {
+          throw new ConflictError(
+            "Operations staff can only reprice unconfirmed replacement bookings.",
+            "replacement_reprice_not_allowed",
+          )
+        }
+      } else {
+        assertBookingChangeAllowed(booking.status, booking.shipment?.status)
+      }
 
       let collectionSnapshot = input.collectionAddress
       if (!collectionSnapshot && input.collectionAddressId) {
@@ -690,6 +775,12 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
             : {}),
           ...(deliverySnapshot !== undefined
             ? { deliveryAddressSnapshot: deliverySnapshot as unknown as Prisma.InputJsonValue }
+            : {}),
+          ...(input.isStaffReprice && input.agreedSellingMinor !== undefined
+            ? { agreedSellingMinor: input.agreedSellingMinor }
+            : {}),
+          ...(input.isStaffReprice && input.estimatedCostMinor !== undefined
+            ? { estimatedCostMinor: input.estimatedCostMinor }
             : {}),
         },
         include: bookingInclude,
@@ -1286,33 +1377,42 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         include: shipmentInclude,
       })
 
-      const contact = await resolveActiveCompanyEmailAndRecipients(tx, row.company_id)
-      await createInAppNotificationsForCompany(tx, {
-        companyId: row.company_id,
-        userIds: contact.memberUserIds,
-        title: `Shipment ${row.reference}: ${input.title}`,
-        body: input.notes ?? `Status updated to ${effectiveStatus.replaceAll("_", " ")}.`,
-        resourceType: "shipment",
-        resourceId: row.id,
-        reference: row.reference,
+      const targets = await resolveShipmentNotificationTargets(tx, {
+        shipmentId: row.id,
+        fallbackCompanyId: row.company_id,
       })
+      const notifiedEmails = new Set<string>()
+      for (const target of targets) {
+        await createInAppNotificationsForCompany(tx, {
+          companyId: target.companyId,
+          userIds: target.memberUserIds,
+          title: `Shipment ${row.reference}: ${input.title}`,
+          body: input.notes ?? `Status updated to ${effectiveStatus.replaceAll("_", " ")}.`,
+          resourceType: "shipment",
+          resourceId: row.id,
+          reference: row.reference,
+        })
 
-      await tx.outboxEvent.create({
-        data: {
-          eventType: FULFILMENT_EVENT_TYPES.NOTIFY_SHIPMENT_MILESTONE,
-          aggregateType: "shipment",
-          aggregateId: row.id,
-          payload: {
-            shipmentId: row.id,
-            shipmentReference: row.reference,
-            title: input.title,
-            status: effectiveStatus,
-            location: input.location,
-            customerEmail: contact.primaryRecipientEmail,
-            companyName: contact.companyName,
-          },
-        },
-      })
+        if (!target.primaryRecipientEmail || !notifiedEmails.has(target.primaryRecipientEmail)) {
+          if (target.primaryRecipientEmail) notifiedEmails.add(target.primaryRecipientEmail)
+          await tx.outboxEvent.create({
+            data: {
+              eventType: FULFILMENT_EVENT_TYPES.NOTIFY_SHIPMENT_MILESTONE,
+              aggregateType: "shipment",
+              aggregateId: row.id,
+              payload: {
+                shipmentId: row.id,
+                shipmentReference: row.reference,
+                title: input.title,
+                status: effectiveStatus,
+                location: input.location,
+                customerEmail: target.primaryRecipientEmail,
+                companyName: target.companyName,
+              },
+            },
+          })
+        }
+      }
 
       await tx.auditEvent.create({
         data: {
@@ -1355,6 +1455,31 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     return prisma.$transaction(async (tx) => {
       const shipment = await tx.shipment.findUnique({ where: { id: input.shipmentId } })
       if (!shipment) throw new NotFoundError("Shipment not found.")
+
+      if (input.assignedStaffId !== undefined && input.assignedStaffId !== null) {
+        const staffUser = await tx.user.findUnique({
+          where: { id: input.assignedStaffId },
+          select: { id: true, staffRole: true, deletedAt: true },
+        })
+        if (!staffUser || staffUser.deletedAt !== null || staffUser.staffRole !== "operations") {
+          throw new ValidationError("Select an active operations staff member.", {
+            assignedStaffId: ["Assigned owner must be an active operations staff user."],
+          })
+        }
+      }
+
+      if (input.parties && input.parties.length > 0) {
+        const requestedIds = [...new Set(input.parties.map((p) => p.companyId))]
+        const existingCompanies = await tx.company.findMany({
+          where: { id: { in: requestedIds }, status: "active" },
+          select: { id: true },
+        })
+        if (existingCompanies.length !== requestedIds.length) {
+          throw new ValidationError(
+            "All assigned shipment party companies must exist and be active.",
+          )
+        }
+      }
 
       await tx.shipment.update({
         where: { id: shipment.id },
@@ -1643,6 +1768,77 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     })
   }
 
+  async updateCargoInvoiceAtomic(input: {
+    readonly shipmentId: string
+    readonly invoiceId: string
+    readonly declaredCartonCount?: number
+    readonly goodsSummary?: string
+    readonly declaredValueMinor?: number
+    readonly currency?: string
+    readonly submit?: boolean
+    readonly actorId: string
+    readonly requestId: string
+  }): Promise<CargoInvoiceView> {
+    const prisma = getPrismaClient()
+    const now = new Date()
+
+    return prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; shipment_id: string | null; company_id: string; status: string }>
+      >`
+        SELECT id, shipment_id, company_id, status::text AS status
+        FROM cargo_invoices
+        WHERE id = ${input.invoiceId}::uuid
+        FOR UPDATE
+      `
+      const row = locked[0]
+      if (!row || row.shipment_id !== input.shipmentId) {
+        throw new NotFoundError("Cargo invoice not found for this shipment.")
+      }
+      if (row.status !== "draft") {
+        throw new ConflictError(
+          "Only draft cargo invoices can be edited or submitted.",
+          "cargo_invoice_not_draft",
+        )
+      }
+
+      const updated = await tx.cargoInvoice.update({
+        where: { id: row.id },
+        data: {
+          ...(input.declaredCartonCount !== undefined
+            ? { declaredCartonCount: input.declaredCartonCount }
+            : {}),
+          ...(input.goodsSummary !== undefined ? { goodsSummary: input.goodsSummary } : {}),
+          ...(input.declaredValueMinor !== undefined
+            ? { declaredValueMinor: input.declaredValueMinor }
+            : {}),
+          ...(input.currency !== undefined ? { currency: input.currency } : {}),
+          ...(input.submit ? { status: "submitted", submittedAt: now } : {}),
+        },
+        include: cargoInvoiceInclude,
+      })
+
+      await tx.auditEvent.create({
+        data: {
+          companyId: row.company_id,
+          actorId: input.actorId,
+          action: input.submit
+            ? "fulfilment.cargo_invoice_submitted"
+            : "fulfilment.cargo_invoice_updated",
+          resourceType: "cargo_invoice",
+          resourceId: row.id,
+          requestId: input.requestId,
+          metadata: {
+            shipmentId: input.shipmentId,
+            status: updated.status,
+          },
+        },
+      })
+
+      return mapCargoInvoice(updated)
+    })
+  }
+
   async recordIntakeInspectionAtomic(input: {
     readonly shipmentId: string
     readonly cargoInvoiceId: string
@@ -1827,37 +2023,47 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           },
         })
 
-        const contact = await resolveActiveCompanyEmailAndRecipients(tx, shipmentRow.company_id)
-        await createInAppNotificationsForCompany(tx, {
-          companyId: shipmentRow.company_id,
-          userIds: contact.memberUserIds,
-          title: `Shipment ${shipmentRow.reference} rejected at origin intake`,
-          body:
-            inspection.reason ??
-            "Observed cargo differed from declared cartons. Submit a replacement cargo invoice.",
-          resourceType: "shipment",
-          resourceId: shipmentRow.id,
-          reference: shipmentRow.reference,
+        const targets = await resolveShipmentNotificationTargets(tx, {
+          shipmentId: shipmentRow.id,
+          fallbackCompanyId: shipmentRow.company_id,
+          roles: ["sender"],
         })
+        const notifiedEmails = new Set<string>()
+        for (const target of targets) {
+          await createInAppNotificationsForCompany(tx, {
+            companyId: target.companyId,
+            userIds: target.memberUserIds,
+            title: `Shipment ${shipmentRow.reference} rejected at origin intake`,
+            body:
+              inspection.reason ??
+              "Observed cargo differed from declared cartons. Submit a replacement cargo invoice.",
+            resourceType: "shipment",
+            resourceId: shipmentRow.id,
+            reference: shipmentRow.reference,
+          })
 
-        await tx.outboxEvent.create({
-          data: {
-            eventType: FULFILMENT_EVENT_TYPES.NOTIFY_INTAKE_REJECTED,
-            aggregateType: "shipment",
-            aggregateId: shipmentRow.id,
-            payload: {
-              shipmentId: shipmentRow.id,
-              shipmentReference: shipmentRow.reference,
-              cargoInvoiceReference: updatedInvoice.reference,
-              expectedCartons: invoiceRow.declared_carton_count,
-              observedCartons: input.observedCartons,
-              condition: input.condition,
-              reason: inspection.reason,
-              customerEmail: contact.primaryRecipientEmail,
-              companyName: contact.companyName,
-            },
-          },
-        })
+          if (!target.primaryRecipientEmail || !notifiedEmails.has(target.primaryRecipientEmail)) {
+            if (target.primaryRecipientEmail) notifiedEmails.add(target.primaryRecipientEmail)
+            await tx.outboxEvent.create({
+              data: {
+                eventType: FULFILMENT_EVENT_TYPES.NOTIFY_INTAKE_REJECTED,
+                aggregateType: "shipment",
+                aggregateId: shipmentRow.id,
+                payload: {
+                  shipmentId: shipmentRow.id,
+                  shipmentReference: shipmentRow.reference,
+                  cargoInvoiceReference: updatedInvoice.reference,
+                  expectedCartons: invoiceRow.declared_carton_count,
+                  observedCartons: input.observedCartons,
+                  condition: input.condition,
+                  reason: inspection.reason,
+                  customerEmail: target.primaryRecipientEmail,
+                  companyName: target.companyName,
+                },
+              },
+            })
+          }
+        }
       } else {
         nextShipmentStatus =
           shipmentRow.status === "booked" ? "awaiting_pickup" : shipmentRow.status
@@ -1971,26 +2177,61 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
 
   async listPickupsForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly isStaff?: boolean
     readonly status?: PickupStatus
     readonly limit: number
     readonly cursor?: FulfilmentListCursor | null
   }): Promise<{ readonly items: readonly PickupView[]; readonly nextCursor: string | null }> {
     if (input.companyIds.length === 0) return { items: [], nextCursor: null }
     const prisma = getPrismaClient()
+    const companyIds = [...input.companyIds]
     const rows = await prisma.pickup.findMany({
       where: {
-        companyId: { in: [...input.companyIds] },
-        ...(input.status ? { status: input.status } : {}),
-        ...(input.cursor
-          ? {
-              OR: [
-                { createdAt: { lt: input.cursor.createdAt } },
-                { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-              ],
-            }
-          : {}),
+        AND: [
+          input.isStaff
+            ? { companyId: { in: companyIds } }
+            : {
+                shipment: {
+                  OR: [
+                    {
+                      parties: {
+                        some: { companyId: { in: companyIds }, role: "sender", active: true },
+                      },
+                    },
+                    {
+                      AND: [
+                        { companyId: { in: companyIds } },
+                        { parties: { none: { active: true } } },
+                      ],
+                    },
+                  ],
+                },
+              },
+          ...(input.status ? [{ status: input.status }] : []),
+          ...(input.cursor
+            ? [
+                {
+                  OR: [
+                    { createdAt: { lt: input.cursor.createdAt } },
+                    { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
       },
-      include: { shipment: { select: { reference: true } } },
+      include: {
+        shipment: {
+          select: {
+            reference: true,
+            cargoInvoices: {
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              take: 1,
+              select: { status: true, reference: true },
+            },
+          },
+        },
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: input.limit + 1,
     })
@@ -2008,7 +2249,18 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     const prisma = getPrismaClient()
     const row = await prisma.pickup.findUnique({
       where: { id: pickupId },
-      include: { shipment: { select: { reference: true } } },
+      include: {
+        shipment: {
+          select: {
+            reference: true,
+            cargoInvoices: {
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              take: 1,
+              select: { status: true, reference: true },
+            },
+          },
+        },
+      },
     })
     return row ? mapPickup(row) : null
   }
@@ -2262,6 +2514,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           booking_id: string
           company_id: string
           status: ShipmentStatus
+          last_milestone_at: Date | null
           is_replacement_booking: boolean
         }>
       >`
@@ -2271,6 +2524,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           s.booking_id,
           s.company_id,
           s.status,
+          s.last_milestone_at,
           (b.replaces_booking_id IS NOT NULL) AS is_replacement_booking
         FROM shipments s
         JOIN bookings b ON b.id = s.booking_id
@@ -2355,6 +2609,11 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         },
       })
 
+      const effectiveLastMilestoneAt =
+        row.last_milestone_at && row.last_milestone_at > input.deliveredAt
+          ? row.last_milestone_at
+          : input.deliveredAt
+
       let finalShipmentStatus: ShipmentStatus = row.status
       if (evaluation.marksDelivered) {
         finalShipmentStatus = "delivered"
@@ -2363,7 +2622,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           data: {
             status: "delivered",
             deliveredAt: input.deliveredAt,
-            lastMilestoneAt: input.deliveredAt,
+            lastMilestoneAt: effectiveLastMilestoneAt,
             nextMilestone: "Delivery completed",
           },
         })
@@ -2383,7 +2642,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           where: { id: row.id },
           data: {
             nextMilestone: "Delivery exception under review",
-            lastMilestoneAt: input.deliveredAt,
+            lastMilestoneAt: effectiveLastMilestoneAt,
           },
         })
         await tx.shipmentEvent.create({
@@ -2414,39 +2673,49 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         })
       }
 
-      const contact = await resolveActiveCompanyEmailAndRecipients(tx, row.company_id)
-      await createInAppNotificationsForCompany(tx, {
-        companyId: row.company_id,
-        userIds: contact.memberUserIds,
-        title: evaluation.marksDelivered
-          ? `Shipment ${row.reference} delivered`
-          : `Delivery exception on shipment ${row.reference}`,
-        body: evaluation.marksDelivered
-          ? `Received by ${input.receivedByName} on ${input.deliveredAt.toISOString()}.`
-          : `Observed ${input.observedPackages} of ${authoritativeExpectedPackages} packages (${input.condition.replaceAll("_", " ")}).`,
-        resourceType: "shipment",
-        resourceId: row.id,
-        reference: row.reference,
+      const targets = await resolveShipmentNotificationTargets(tx, {
+        shipmentId: row.id,
+        fallbackCompanyId: row.company_id,
+        roles: ["recipient"],
       })
+      const notifiedEmails = new Set<string>()
+      for (const target of targets) {
+        await createInAppNotificationsForCompany(tx, {
+          companyId: target.companyId,
+          userIds: target.memberUserIds,
+          title: evaluation.marksDelivered
+            ? `Shipment ${row.reference} delivered`
+            : `Delivery exception on shipment ${row.reference}`,
+          body: evaluation.marksDelivered
+            ? `Received by ${input.receivedByName} on ${input.deliveredAt.toISOString()}.`
+            : `Observed ${input.observedPackages} of ${authoritativeExpectedPackages} packages (${input.condition.replaceAll("_", " ")}).`,
+          resourceType: "shipment",
+          resourceId: row.id,
+          reference: row.reference,
+        })
 
-      await tx.outboxEvent.create({
-        data: {
-          eventType: FULFILMENT_EVENT_TYPES.NOTIFY_DELIVERY_RECORDED,
-          aggregateType: "shipment",
-          aggregateId: row.id,
-          payload: {
-            shipmentId: row.id,
-            shipmentReference: row.reference,
-            outcome: evaluation.outcome,
-            receivedByName: input.receivedByName,
-            observedPackages: input.observedPackages,
-            expectedPackages: authoritativeExpectedPackages,
-            condition: input.condition,
-            customerEmail: contact.primaryRecipientEmail,
-            companyName: contact.companyName,
-          },
-        },
-      })
+        if (!target.primaryRecipientEmail || !notifiedEmails.has(target.primaryRecipientEmail)) {
+          if (target.primaryRecipientEmail) notifiedEmails.add(target.primaryRecipientEmail)
+          await tx.outboxEvent.create({
+            data: {
+              eventType: FULFILMENT_EVENT_TYPES.NOTIFY_DELIVERY_RECORDED,
+              aggregateType: "shipment",
+              aggregateId: row.id,
+              payload: {
+                shipmentId: row.id,
+                shipmentReference: row.reference,
+                outcome: evaluation.outcome,
+                receivedByName: input.receivedByName,
+                observedPackages: input.observedPackages,
+                expectedPackages: authoritativeExpectedPackages,
+                condition: input.condition,
+                customerEmail: target.primaryRecipientEmail,
+                companyName: target.companyName,
+              },
+            },
+          })
+        }
+      }
 
       await tx.auditEvent.create({
         data: {
@@ -2850,7 +3119,10 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
       await tx.exceptionItem.updateMany({
         where: {
           bookingId: reqRow.booking_id,
-          exceptionType: "booking_change_pending",
+          exceptionType:
+            input.decision === "approved" && reqRow.type === "cancellation"
+              ? { in: ["booking_change_pending", "overdue_carrier_confirmation"] }
+              : "booking_change_pending",
           status: { in: ["open", "in_progress"] },
         },
         data: {
@@ -2925,8 +3197,44 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         companyId: { in: [...companyIds] },
         deletedAt: null,
       },
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     })
+  }
+
+  async listAddressesForCompaniesPage(input: {
+    readonly companyIds: readonly string[]
+    readonly limit: number
+    readonly cursor?: FulfilmentListCursor | null
+  }): Promise<{ readonly items: readonly AddressView[]; readonly nextCursor: string | null }> {
+    if (input.companyIds.length === 0) return { items: [], nextCursor: null }
+    const prisma = getPrismaClient()
+    const rows = await prisma.address.findMany({
+      where: {
+        AND: [
+          { companyId: { in: [...input.companyIds] }, deletedAt: null },
+          ...(input.cursor
+            ? [
+                {
+                  OR: [
+                    { createdAt: { lt: input.cursor.createdAt } },
+                    { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows,
+      nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
+    }
   }
 
   async findAddressById(addressId: string): Promise<AddressView | null> {
@@ -3125,6 +3433,41 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     })
   }
 
+  async listCarriersPage(input: {
+    readonly status?: CarrierStatus
+    readonly limit: number
+    readonly cursor?: FulfilmentListCursor | null
+  }): Promise<{ readonly items: readonly CarrierView[]; readonly nextCursor: string | null }> {
+    const prisma = getPrismaClient()
+    const rows = await prisma.carrier.findMany({
+      where: {
+        AND: [
+          ...(input.status ? [{ status: input.status }] : []),
+          ...(input.cursor
+            ? [
+                {
+                  OR: [
+                    { createdAt: { gt: input.cursor.createdAt } },
+                    { createdAt: input.cursor.createdAt, id: { gt: input.cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: input.limit + 1,
+    })
+
+    const hasMore = rows.length > input.limit
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows
+    const last = pageRows[pageRows.length - 1]
+    return {
+      items: pageRows,
+      nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
+    }
+  }
+
   async findCarrierById(carrierId: string): Promise<CarrierView | null> {
     const prisma = getPrismaClient()
     return prisma.carrier.findUnique({ where: { id: carrierId } })
@@ -3270,6 +3613,39 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     const dedupeKey = `${input.exceptionType}:${targetKey}`
 
     return prisma.$transaction(async (tx) => {
+      if (input.bookingId) {
+        const booking = await tx.booking.findUnique({
+          where: { id: input.bookingId },
+          select: { id: true, companyId: true },
+        })
+        if (!booking) {
+          throw new NotFoundError("Referenced booking not found.")
+        }
+        if (booking.companyId !== input.companyId) {
+          throw new ValidationError("Booking does not belong to the specified company.")
+        }
+      }
+
+      if (input.shipmentId) {
+        const shipment = await tx.shipment.findUnique({
+          where: { id: input.shipmentId },
+          select: {
+            id: true,
+            companyId: true,
+            parties: { where: { active: true }, select: { companyId: true } },
+          },
+        })
+        if (!shipment) {
+          throw new NotFoundError("Referenced shipment not found.")
+        }
+        const belongsToCompany =
+          shipment.companyId === input.companyId ||
+          shipment.parties.some((party) => party.companyId === input.companyId)
+        if (!belongsToCompany) {
+          throw new ValidationError("Shipment does not belong to the specified company.")
+        }
+      }
+
       const existing = await tx.exceptionItem.findUnique({
         where: { activeDedupeKey: dedupeKey },
         include: {
@@ -3342,32 +3718,81 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         throw new AuthorizationError("You are not assigned to this customer company.")
       }
 
+      if (input.ownerStaffId !== undefined && input.ownerStaffId !== null) {
+        const ownerUser = await tx.user.findUnique({
+          where: { id: input.ownerStaffId },
+          select: { id: true, staffRole: true, deletedAt: true },
+        })
+        if (!ownerUser || ownerUser.deletedAt !== null || ownerUser.staffRole !== "operations") {
+          throw new ValidationError("Exception owner must be an active operations staff user.", {
+            ownerStaffId: ["Select an active operations staff member."],
+          })
+        }
+        const assigned = await tx.staffAssignment.findUnique({
+          where: {
+            userId_companyId: { userId: input.ownerStaffId, companyId: existing.companyId },
+          },
+          select: { id: true },
+        })
+        if (!assigned) {
+          throw new ValidationError(
+            "Selected operations staff member is not assigned to this customer company.",
+            { ownerStaffId: ["Operations user must be assigned to this company."] },
+          )
+        }
+      }
+
       const isResolving = input.status === "resolved"
-      const updated = await tx.exceptionItem.update({
-        where: { id: existing.id },
-        data: {
-          ...(input.status !== undefined ? { status: input.status } : {}),
-          ...(input.ownerStaffId !== undefined ? { ownerStaffId: input.ownerStaffId } : {}),
-          ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
-          ...(input.nextAction !== undefined ? { nextAction: input.nextAction } : {}),
-          ...(input.lastCustomerUpdate !== undefined
-            ? { lastCustomerUpdate: input.lastCustomerUpdate }
-            : {}),
-          ...(isResolving
-            ? {
-                activeDedupeKey: null,
-                resolvedById: input.actorId,
-                resolvedAt: now,
-              }
-            : {}),
-        },
-        include: {
-          company: { select: { name: true } },
-          booking: { select: { reference: true } },
-          shipment: { select: { reference: true } },
-          ownerStaff: { select: { name: true } },
-        },
-      })
+      const isReopening =
+        input.status !== undefined && input.status !== "resolved" && existing.status === "resolved"
+      const targetKey = existing.shipmentId ?? existing.bookingId
+      const reopenedDedupeKey =
+        isReopening && targetKey
+          ? (existing.activeDedupeKey ?? `${existing.exceptionType}:${targetKey}`)
+          : undefined
+
+      let updated
+      try {
+        updated = await tx.exceptionItem.update({
+          where: { id: existing.id },
+          data: {
+            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.ownerStaffId !== undefined ? { ownerStaffId: input.ownerStaffId } : {}),
+            ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
+            ...(input.nextAction !== undefined ? { nextAction: input.nextAction } : {}),
+            ...(input.lastCustomerUpdate !== undefined
+              ? { lastCustomerUpdate: input.lastCustomerUpdate }
+              : {}),
+            ...(isResolving
+              ? {
+                  activeDedupeKey: null,
+                  resolvedById: input.actorId,
+                  resolvedAt: now,
+                }
+              : isReopening
+                ? {
+                    activeDedupeKey: reopenedDedupeKey,
+                    resolvedById: null,
+                    resolvedAt: null,
+                  }
+                : {}),
+          },
+          include: {
+            company: { select: { name: true } },
+            booking: { select: { reference: true } },
+            shipment: { select: { reference: true } },
+            ownerStaff: { select: { name: true } },
+          },
+        })
+      } catch (error) {
+        if ((error as { code?: string })?.code === "P2002") {
+          throw new ConflictError(
+            "An active exception of this type already exists for this record.",
+            "exception_duplicate",
+          )
+        }
+        throw error
+      }
 
       await tx.auditEvent.create({
         data: {
@@ -3387,6 +3812,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
 
   async getFulfilmentOverviewForCompanies(input: {
     readonly companyIds: readonly string[]
+    readonly userId: string
     readonly isStaff: boolean
   }): Promise<{
     readonly totalShipments: number
@@ -3398,6 +3824,11 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     readonly unreadNotifications: number
     readonly recentShipments: readonly ShipmentInternal[]
   }> {
+    const prisma = getPrismaClient()
+    const unreadNotifications = await prisma.notification.count({
+      where: { userId: input.userId, readAt: null },
+    })
+
     if (input.companyIds.length === 0) {
       return {
         totalShipments: 0,
@@ -3406,12 +3837,11 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         openPickups: 0,
         pendingBookingChanges: 0,
         openExceptions: 0,
-        unreadNotifications: 0,
+        unreadNotifications,
         recentShipments: [],
       }
     }
 
-    const prisma = getPrismaClient()
     const companyIds = [...input.companyIds]
     const shipmentWhere: Prisma.ShipmentWhereInput = input.isStaff
       ? {
@@ -3451,7 +3881,30 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
         where: { AND: [shipmentWhere, { status: "delivered" }] },
       }),
       prisma.pickup.count({
-        where: { companyId: { in: companyIds }, status: { in: ["requested", "scheduled"] } },
+        where: {
+          AND: [
+            input.isStaff
+              ? { companyId: { in: companyIds } }
+              : {
+                  shipment: {
+                    OR: [
+                      {
+                        parties: {
+                          some: { companyId: { in: companyIds }, role: "sender", active: true },
+                        },
+                      },
+                      {
+                        AND: [
+                          { companyId: { in: companyIds } },
+                          { parties: { none: { active: true } } },
+                        ],
+                      },
+                    ],
+                  },
+                },
+            { status: { in: ["requested", "scheduled"] } },
+          ],
+        },
       }),
       prisma.bookingChangeRequest.count({
         where: { companyId: { in: companyIds }, status: "pending_review" },
@@ -3476,7 +3929,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
       openPickups,
       pendingBookingChanges,
       openExceptions,
-      unreadNotifications: 0,
+      unreadNotifications,
       recentShipments: recentShipments.map(mapShipment),
     }
   }
