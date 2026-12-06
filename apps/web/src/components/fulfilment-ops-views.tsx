@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   MapPin,
+  Pencil,
   Trash2,
   Truck,
 } from "lucide-react"
@@ -119,9 +120,10 @@ export function PickupsDirectoryView({
             <div className="overflow-x-auto rounded-xl border border-border bg-white">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-surface border-b border-border text-muted-foreground">
+                  <tr className="border-b border-border bg-surface text-muted-foreground">
                     <th className="px-4 py-3 font-bold">Pickup</th>
                     <th className="px-4 py-3 font-bold">Shipment</th>
+                    <th className="px-4 py-3 font-bold">Cargo invoice</th>
                     <th className="px-4 py-3 font-bold">Window</th>
                     <th className="px-4 py-3 font-bold">Status</th>
                     <th className="px-4 py-3 text-right font-bold">Action</th>
@@ -132,6 +134,11 @@ export function PickupsDirectoryView({
                     <tr key={pickup.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-bold text-navy">{pickup.reference}</td>
                       <td className="px-4 py-3 text-navy">{pickup.shipmentReference}</td>
+                      <td className="px-4 py-3 text-muted-foreground capitalize">
+                        {pickup.latestCargoInvoiceReference
+                          ? `${pickup.latestCargoInvoiceReference} (${(pickup.latestCargoInvoiceStatus ?? "").replaceAll("_", " ")})`
+                          : "Pending"}
+                      </td>
                       <td className="px-4 py-3 text-muted-foreground">
                         {formatDateTime(pickup.scheduledDate)} · {pickup.windowLabel} (
                         {pickup.timezone})
@@ -307,7 +314,13 @@ export function PickupDetailView({
   const base = `/${portal}`
   const [pickup, setPickup] = useState(initialPickup)
   const [status, setStatus] = useState<PickupStatus>(pickup.status)
+  const [scheduledDate, setScheduledDate] = useState(
+    new Date(pickup.scheduledDate).toISOString().slice(0, 10),
+  )
   const [windowLabel, setWindowLabel] = useState(pickup.windowLabel)
+  const [timezone, setTimezone] = useState(pickup.timezone)
+  const [contactName, setContactName] = useState(pickup.contactName)
+  const [contactPhone, setContactPhone] = useState(pickup.contactPhone ?? "")
   const [instructions, setInstructions] = useState(pickup.instructions ?? "")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -322,7 +335,13 @@ export function PickupDetailView({
       const updated = await webApiFetch<PickupView>(`/pickups/${pickup.id}`, {
         method: "PATCH",
         body: JSON.stringify({
+          ...(scheduledDate
+            ? { scheduledDate: new Date(`${scheduledDate}T00:00:00Z`).toISOString() }
+            : {}),
           windowLabel,
+          timezone: timezone.trim(),
+          contactName: contactName.trim(),
+          contactPhone: contactPhone.trim() || null,
           instructions: instructions.trim() || null,
           ...(canUpdateStatus ? { status } : {}),
         }),
@@ -347,6 +366,9 @@ export function PickupDetailView({
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {formatDateTime(pickup.scheduledDate)} · {pickup.windowLabel} ({pickup.timezone})
+            {pickup.latestCargoInvoiceReference
+              ? ` · Cargo invoice ${pickup.latestCargoInvoiceReference} (${(pickup.latestCargoInvoiceStatus ?? "").replaceAll("_", " ")})`
+              : ""}
           </p>
         </div>
         <Link
@@ -376,6 +398,57 @@ export function PickupDetailView({
         className="space-y-4 rounded-xl border border-border bg-white p-6"
       >
         <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor="pud-date" className="text-xs font-bold text-navy">
+              Collection date
+            </label>
+            <input
+              id="pud-date"
+              type="date"
+              value={scheduledDate}
+              onChange={(e) => setScheduledDate(e.target.value)}
+              required
+              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pud-tz" className="text-xs font-bold text-navy">
+              Time zone
+            </label>
+            <input
+              id="pud-tz"
+              type="text"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              required
+              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pud-contact-name" className="text-xs font-bold text-navy">
+              Site contact name
+            </label>
+            <input
+              id="pud-contact-name"
+              type="text"
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              required
+              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pud-contact-phone" className="text-xs font-bold text-navy">
+              Site contact phone
+            </label>
+            <input
+              id="pud-contact-phone"
+              type="tel"
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+            />
+          </div>
           <div className="space-y-1">
             <label htmlFor="pud-window" className="text-xs font-bold text-navy">
               Loading window
@@ -615,7 +688,7 @@ export function ShipmentDeliveryView({
             </div>
           </dl>
           {delivery.evidenceNotes ? (
-            <p className="bg-surface mt-4 rounded-lg border border-border p-3 text-xs text-navy">
+            <p className="mt-4 rounded-lg border border-border bg-surface p-3 text-xs text-navy">
               <strong>Evidence notes:</strong> {delivery.evidenceNotes}
             </p>
           ) : null}
@@ -782,6 +855,14 @@ export function AddressesManagerView({
   const [phone, setPhone] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editLabel, setEditLabel] = useState("")
+  const [editCompanyName, setEditCompanyName] = useState("")
+  const [editContactName, setEditContactName] = useState("")
+  const [editStreetLine1, setEditStreetLine1] = useState("")
+  const [editCity, setEditCity] = useState("")
+  const [editCountry, setEditCountry] = useState("")
+  const [editPhone, setEditPhone] = useState("")
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -823,6 +904,43 @@ export function AddressesManagerView({
     }
   }
 
+  function startEditing(addr: AddressView) {
+    setEditingId(addr.id)
+    setEditLabel(addr.label)
+    setEditCompanyName(addr.companyName)
+    setEditContactName(addr.contactName)
+    setEditStreetLine1(addr.streetLine1)
+    setEditCity(addr.city)
+    setEditCountry(addr.country)
+    setEditPhone(addr.phone ?? "")
+  }
+
+  async function handleSaveEdit(addressId: string) {
+    setError(null)
+    setSubmitting(true)
+    try {
+      const updated = await webApiFetch<AddressView>(`/addresses/${addressId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          label: editLabel.trim(),
+          companyName: editCompanyName.trim(),
+          contactName: editContactName.trim(),
+          streetLine1: editStreetLine1.trim(),
+          city: editCity.trim(),
+          country: editCountry.trim(),
+          phone: editPhone.trim() || null,
+        }),
+      })
+      setAddresses((prev) => prev.map((a) => (a.id === addressId ? updated : a)))
+      setEditingId(null)
+      router.refresh()
+    } catch (caught) {
+      setError(caught instanceof WebApiError ? caught.message : "Unable to update address.")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       {error ? (
@@ -849,26 +967,116 @@ export function AddressesManagerView({
             addresses.map((addr) => (
               <div
                 key={addr.id}
-                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border bg-white p-5 text-xs"
+                className="space-y-3 rounded-xl border border-border bg-white p-5 text-xs"
               >
-                <div>
-                  <div className="text-sm font-bold text-navy">{addr.label}</div>
-                  <div className="mt-0.5 text-muted-foreground">
-                    {addr.companyName} · Contact: {addr.contactName}
-                    {addr.phone ? ` (${addr.phone})` : ""}
+                {editingId === addr.id ? (
+                  <div className="space-y-2.5">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        aria-label="Edit label"
+                        value={editLabel}
+                        onChange={(e) => setEditLabel(e.target.value)}
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        aria-label="Edit company"
+                        value={editCompanyName}
+                        onChange={(e) => setEditCompanyName(e.target.value)}
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        aria-label="Edit contact"
+                        value={editContactName}
+                        onChange={(e) => setEditContactName(e.target.value)}
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                      <input
+                        type="tel"
+                        aria-label="Edit phone"
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        placeholder="Phone"
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      aria-label="Edit street address"
+                      value={editStreetLine1}
+                      onChange={(e) => setEditStreetLine1(e.target.value)}
+                      className="min-h-9 w-full rounded-md border border-border px-2.5 text-xs"
+                    />
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        aria-label="Edit city"
+                        value={editCity}
+                        onChange={(e) => setEditCity(e.target.value)}
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        aria-label="Edit country"
+                        value={editCountry}
+                        onChange={(e) => setEditCountry(e.target.value)}
+                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleSaveEdit(addr.id)}
+                        className="inline-flex min-h-9 items-center rounded-md bg-orange px-3 font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="inline-flex min-h-9 items-center rounded-md border border-border px-3 font-bold text-navy"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-1 text-navy">
-                    {addr.streetLine1}, {addr.city}, {addr.country}
+                ) : (
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-bold text-navy">{addr.label}</div>
+                      <div className="mt-0.5 text-muted-foreground">
+                        {addr.companyName} · Contact: {addr.contactName}
+                        {addr.phone ? ` (${addr.phone})` : ""}
+                      </div>
+                      <div className="mt-1 text-navy">
+                        {addr.streetLine1}, {addr.city}, {addr.country}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditing(addr)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-md border border-border px-3 font-bold text-navy hover:bg-slate-50"
+                      >
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(addr.id)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-3 font-bold text-red-900 hover:bg-red-100"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(addr.id)}
-                  className="inline-flex min-h-9 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-3 font-bold text-red-900 hover:bg-red-100"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                  <span>Remove</span>
-                </button>
+                )}
               </div>
             ))
           )}
@@ -974,7 +1182,7 @@ export function NotificationsInboxView({
   async function markIdsRead(notificationIds: readonly string[]) {
     setError(null)
     try {
-      await webApiFetch("/notifications/read", {
+      const result = await webApiFetch<{ readonly updatedCount: number }>("/notifications/read", {
         method: "POST",
         body: JSON.stringify({ notificationIds }),
       })
@@ -984,7 +1192,7 @@ export function NotificationsInboxView({
           notificationIds.includes(item.id) && !item.readAt ? { ...item, readAt: now } : item,
         ),
       )
-      setUnreadCount((prev) => Math.max(0, prev - notificationIds.length))
+      setUnreadCount((prev) => Math.max(0, prev - result.updatedCount))
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to update notifications.")
@@ -995,13 +1203,13 @@ export function NotificationsInboxView({
     setError(null)
     try {
       const before = new Date().toISOString()
-      await webApiFetch("/notifications/read", {
+      const result = await webApiFetch<{ readonly updatedCount: number }>("/notifications/read", {
         method: "POST",
         body: JSON.stringify({ before }),
       })
       const now = new Date()
       setItems((prev) => prev.map((item) => (item.readAt ? item : { ...item, readAt: now })))
-      setUnreadCount(0)
+      setUnreadCount((prev) => Math.max(0, prev - result.updatedCount))
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to mark all as read.")
@@ -1177,7 +1385,7 @@ export function AdminExceptionsQueueView({
                   <span className="font-bold text-orange-text uppercase">
                     {item.exceptionType.replaceAll("_", " ")}
                   </span>
-                  <span className="bg-surface rounded-full border border-border px-2 py-0.5 font-bold text-navy capitalize">
+                  <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-bold text-navy capitalize">
                     {item.status.replaceAll("_", " ")}
                   </span>
                   {item.ownerStaffName ? (
