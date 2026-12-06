@@ -32,7 +32,7 @@ function PasswordInput({
   const [visible, setVisible] = useState(false)
   return (
     <div>
-      <label htmlFor={inputId} className="text-ink block text-xs font-bold">
+      <label htmlFor={inputId} className="block text-xs font-bold text-ink">
         {label}
       </label>
       <div className="mt-1.5 flex items-center rounded-md border border-border bg-white focus-within:border-orange">
@@ -52,7 +52,7 @@ function PasswordInput({
         <button
           type="button"
           onClick={() => setVisible((prev) => !prev)}
-          className="hover:text-ink px-3 text-xs font-semibold text-muted-foreground"
+          className="px-3 text-xs font-semibold text-muted-foreground hover:text-ink"
         >
           {visible ? "Hide" : "Show"}
         </button>
@@ -131,7 +131,7 @@ export function LoginForm({
             <button
               type="button"
               onClick={() => void handleSocialSignIn("google")}
-              className="text-ink hover:bg-surface flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-white px-4 py-2 text-sm font-semibold"
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-white px-4 py-2 text-sm font-semibold text-ink hover:bg-surface"
             >
               Continue with Google
             </button>
@@ -149,7 +149,7 @@ export function LoginForm({
       ) : null}
 
       <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Work email
           <input
             name="email"
@@ -257,7 +257,7 @@ export function SignupForm() {
 
   if (pendingVerification) {
     return (
-      <div className="bg-surface space-y-4 rounded-xl border border-border p-6">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
         <div className="flex items-center gap-2 font-bold text-navy">
           <CheckCircle2 className="size-5 text-orange-text" aria-hidden="true" />
           <span>Check your email to verify your address</span>
@@ -279,7 +279,7 @@ export function SignupForm() {
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-      <label className="text-ink block text-xs font-bold">
+      <label className="block text-xs font-bold text-ink">
         Full name
         <input
           name="name"
@@ -292,7 +292,7 @@ export function SignupForm() {
         />
       </label>
 
-      <label className="text-ink block text-xs font-bold">
+      <label className="block text-xs font-bold text-ink">
         Work email
         <input
           name="email"
@@ -322,11 +322,11 @@ export function SignupForm() {
         />
         <span>
           I have read the{" "}
-          <Link href="/terms" className="text-ink font-semibold underline">
+          <Link href="/terms" className="font-semibold text-ink underline">
             Terms
           </Link>{" "}
           and{" "}
-          <Link href="/privacy" className="text-ink font-semibold underline">
+          <Link href="/privacy" className="font-semibold text-ink underline">
             Privacy policy
           </Link>
           .
@@ -388,7 +388,7 @@ export function ForgotPasswordForm() {
 
   if (sent) {
     return (
-      <div className="bg-surface space-y-4 rounded-xl border border-border p-6 text-sm">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-6 text-sm">
         <strong className="text-navy">Password reset link sent</strong>
         <p className="text-muted-foreground">
           If an account exists for <strong>{email}</strong>, a reset link has been sent to that
@@ -406,7 +406,7 @@ export function ForgotPasswordForm() {
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-      <label className="text-ink block text-xs font-bold">
+      <label className="block text-xs font-bold text-ink">
         Work email
         <input
           type="email"
@@ -484,7 +484,7 @@ export function ResetPasswordForm() {
 
   if (done) {
     return (
-      <div className="bg-surface space-y-4 rounded-xl border border-border p-6 text-sm">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-6 text-sm">
         <strong className="text-navy">Password updated</strong>
         <p className="text-muted-foreground">Sign in using your new password.</p>
         <button
@@ -608,7 +608,7 @@ export function VerifyEmailView() {
         </Link>
       ) : (
         <form onSubmit={(event) => void handleResend(event)} className="space-y-3">
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Resend verification email
             <input
               type="email"
@@ -720,7 +720,7 @@ export function OnboardingWizard() {
       <form onSubmit={(event) => void handleFinish(event)} className="space-y-4">
         {step === 0 ? (
           <div className="space-y-3">
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Business name
               <input
                 required
@@ -730,7 +730,7 @@ export function OnboardingWizard() {
                 className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
               />
             </label>
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Country
               <input
                 required
@@ -741,7 +741,7 @@ export function OnboardingWizard() {
               />
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-ink block text-xs font-bold">
+              <label className="block text-xs font-bold text-ink">
                 City
                 <input
                   value={city}
@@ -750,7 +750,7 @@ export function OnboardingWizard() {
                   className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
                 />
               </label>
-              <label className="text-ink block text-xs font-bold">
+              <label className="block text-xs font-bold text-ink">
                 Primary company email
                 <input
                   type="email"
@@ -760,7 +760,7 @@ export function OnboardingWizard() {
                 />
               </label>
             </div>
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Business address
               <input
                 value={addressLine1}
@@ -774,7 +774,7 @@ export function OnboardingWizard() {
 
         {step === 1 ? (
           <div className="space-y-3">
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Preferred freight service
               <select
                 value={defaultService}
@@ -790,7 +790,7 @@ export function OnboardingWizard() {
                 <option value="Road freight">Road freight</option>
               </select>
             </label>
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Typical shipment cadence
               <select
                 value={defaultVolume}
@@ -802,7 +802,7 @@ export function OnboardingWizard() {
                 <option value="Daily shipments">Daily shipments</option>
               </select>
             </label>
-            <label className="text-ink block text-xs font-bold">
+            <label className="block text-xs font-bold text-ink">
               Primary shipping route
               <input
                 value={defaultLane}
@@ -815,22 +815,22 @@ export function OnboardingWizard() {
         ) : null}
 
         {step === 2 ? (
-          <dl className="bg-surface space-y-2 rounded-lg border border-border p-4 text-xs">
+          <dl className="space-y-2 rounded-lg border border-border bg-surface p-4 text-xs">
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Company</dt>
               <dd className="font-bold text-navy">{name}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Country</dt>
-              <dd className="text-ink font-bold">{country}</dd>
+              <dd className="font-bold text-ink">{country}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Preferred service</dt>
-              <dd className="text-ink font-bold">{defaultService}</dd>
+              <dd className="font-bold text-ink">{defaultService}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Primary route</dt>
-              <dd className="text-ink font-bold">{defaultLane || "Not specified"}</dd>
+              <dd className="font-bold text-ink">{defaultLane || "Not specified"}</dd>
             </div>
           </dl>
         ) : null}
@@ -849,7 +849,7 @@ export function OnboardingWizard() {
             <button
               type="button"
               onClick={() => setStep((prev) => (prev - 1) as 0 | 1 | 2)}
-              className="text-ink min-h-11 rounded-md border border-border px-4 py-2 text-xs font-bold"
+              className="min-h-11 rounded-md border border-border px-4 py-2 text-xs font-bold text-ink"
             >
               Back
             </button>
@@ -951,7 +951,7 @@ export function AcceptInvitationView() {
 
   if (resultMessage) {
     return (
-      <div className="bg-surface space-y-4 rounded-xl border border-border p-5 text-sm">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-5 text-sm">
         <p className="text-ink">{resultMessage}</p>
         <Link href="/" className="inline-block text-xs font-bold text-orange-text hover:underline">
           Return to ShipSwift
@@ -962,7 +962,7 @@ export function AcceptInvitationView() {
 
   if (!preview || preview.status !== "pending") {
     return (
-      <div className="bg-surface space-y-4 rounded-xl border border-border p-5 text-sm">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-5 text-sm">
         <strong className="text-navy">This invitation is unavailable</strong>
         <p className="text-muted-foreground">
           {error ??
@@ -982,7 +982,7 @@ export function AcceptInvitationView() {
 
   return (
     <div className="space-y-5">
-      <div className="bg-surface flex items-start gap-3 rounded-xl border border-border p-4">
+      <div className="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
         <Users className="mt-0.5 size-5 text-orange-text" aria-hidden="true" />
         <div className="text-xs">
           <div className="font-bold text-navy">{preview.companyName}</div>
@@ -1019,7 +1019,7 @@ export function AcceptInvitationView() {
             <button
               type="button"
               onClick={() => void handleDecline()}
-              className="text-ink inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold"
+              className="inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold text-ink"
             >
               Decline
             </button>

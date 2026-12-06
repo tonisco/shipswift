@@ -11,7 +11,7 @@ export default function AccessDeniedPage() {
       intro="Your current account or active company membership does not grant access to the requested resource."
     >
       <div className="space-y-5">
-        <div className="bg-surface inline-flex size-12 items-center justify-center rounded-xl text-orange-text">
+        <div className="inline-flex size-12 items-center justify-center rounded-xl bg-surface text-orange-text">
           <ShieldAlert className="size-6" aria-hidden="true" />
         </div>
         <p className="text-sm text-muted-foreground">
@@ -28,7 +28,7 @@ export default function AccessDeniedPage() {
           </Link>
           <Link
             href="/login"
-            className="text-ink inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold"
+            className="inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold text-ink"
           >
             Sign in with another account
           </Link>

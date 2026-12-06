@@ -87,7 +87,7 @@ export function TwoFactorSetupView() {
   if (!totpUri) {
     return (
       <form onSubmit={(event) => void handleStartSetup(event)} className="space-y-4">
-        <div className="bg-surface flex items-start gap-3 rounded-lg border border-border p-4 text-xs">
+        <div className="flex items-start gap-3 rounded-lg border border-border bg-surface p-4 text-xs">
           <Shield className="mt-0.5 size-5 shrink-0 text-orange-text" aria-hidden="true" />
           <p className="text-muted-foreground">
             Enrolling authenticator two-factor authentication is mandatory for operations and
@@ -95,7 +95,7 @@ export function TwoFactorSetupView() {
           </p>
         </div>
 
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Account password (required for password-based accounts)
           <input
             type="password"
@@ -131,7 +131,7 @@ export function TwoFactorSetupView() {
 
   return (
     <div className="space-y-5">
-      <div className="bg-surface flex flex-col items-center rounded-xl border border-border p-6">
+      <div className="flex flex-col items-center rounded-xl border border-border bg-surface p-6">
         <div className="rounded-lg bg-white p-3">
           <QRCode value={totpUri} size={172} />
         </div>
@@ -148,7 +148,7 @@ export function TwoFactorSetupView() {
       </div>
 
       <form onSubmit={(event) => void handleConfirmCode(event)} className="space-y-4">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Enter 6-digit authenticator code to activate
           <input
             type="text"
@@ -218,7 +218,7 @@ export function TwoFactorVerifyForm() {
   return (
     <div className="space-y-4">
       <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           6-digit verification code
           <input
             type="text"
@@ -297,7 +297,7 @@ export function RecoveryCodesView() {
 
     try {
       const response = await authClient.twoFactor.generateBackupCodes({
-        password,
+        password: password || undefined,
       })
       if (response.error || !response.data) {
         setError(response.error?.message ?? "Unable to generate new backup codes.")
@@ -313,7 +313,7 @@ export function RecoveryCodesView() {
   return (
     <div className="space-y-5">
       {codes && codes.length > 0 ? (
-        <div className="bg-surface space-y-3 rounded-xl border border-border p-5">
+        <div className="space-y-3 rounded-xl border border-border bg-surface p-5">
           <div className="flex items-center gap-2 text-xs font-bold text-navy">
             <CheckCircle2 className="size-4 text-orange-text" aria-hidden="true" />
             <span>Save these single-use recovery codes securely</span>
@@ -330,7 +330,7 @@ export function RecoveryCodesView() {
           </div>
         </div>
       ) : (
-        <p className="bg-surface rounded-lg border border-border p-4 text-xs text-muted-foreground">
+        <p className="rounded-lg border border-border bg-surface p-4 text-xs text-muted-foreground">
           Existing backup codes are encrypted and cannot be viewed again. You can generate a fresh
           set below, which invalidates all unused previous codes.
         </p>
@@ -340,7 +340,7 @@ export function RecoveryCodesView() {
         onSubmit={(event) => void handleRegenerate(event)}
         className="space-y-3 border-t border-border pt-4"
       >
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Confirm password to generate replacement codes
           <input
             type="password"
@@ -367,7 +367,7 @@ export function RecoveryCodesView() {
         <button
           type="submit"
           disabled={busy}
-          className="hover:bg-surface inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy"
+          className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy hover:bg-surface"
         >
           {busy ? "Generating codes..." : "Generate new backup codes"}
         </button>
@@ -422,7 +422,7 @@ export function RecoveryCodeForm() {
   return (
     <div className="space-y-4">
       <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="text-ink block text-xs font-bold">
+        <label className="block text-xs font-bold text-ink">
           Single-use recovery code
           <input
             type="text"

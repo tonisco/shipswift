@@ -58,7 +58,7 @@ export function AuthShell({
         <div>
           <Link
             href="/"
-            className="hover:text-ink inline-flex items-center gap-2 text-xs font-bold text-muted-foreground lg:hidden"
+            className="inline-flex items-center gap-2 text-xs font-bold text-muted-foreground hover:text-ink lg:hidden"
           >
             <ArrowLeft className="size-4" aria-hidden="true" />
             <span>Back to website</span>

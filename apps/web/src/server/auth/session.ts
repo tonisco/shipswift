@@ -80,31 +80,58 @@ export async function resolveServerActor(
   }
 }
 
-/**
- * Validates Origin/Referer against allowlisted web origins and Expo scheme for cookie-authenticated mutations.
- */
-export function assertTrustedOrigin(request: Request): void {
-  const origin = request.headers.get("origin")
-  if (!origin) {
-    // Allow non-browser / mobile clients that omit Origin and send explicit session cookie headers or Bearer tokens.
-    return
-  }
-
+function isOriginAllowed(candidateOrigin: string, requestOrigin: string): boolean {
   const env = getServerEnv()
-  const requestOrigin = new URL(request.url).origin
   const allowed = env.TRUSTED_ORIGINS.split(",")
     .map((item) => item.trim())
     .filter(Boolean)
 
-  if (
-    origin === requestOrigin ||
-    origin === env.APP_URL ||
-    allowed.some((entry) => origin === entry || (entry.endsWith("://") && origin.startsWith(entry)))
-  ) {
-    return
+  return (
+    candidateOrigin === requestOrigin ||
+    candidateOrigin === env.APP_URL ||
+    allowed.some(
+      (entry) =>
+        candidateOrigin === entry || (entry.endsWith("://") && candidateOrigin.startsWith(entry)),
+    )
+  )
+}
+
+/**
+ * Validates Origin, Sec-Fetch-Site, and Referer against allowlisted web origins and Expo schemes
+ * for cookie-authenticated business mutations.
+ */
+export function assertTrustedOrigin(request: Request): void {
+  const requestOrigin = new URL(request.url).origin
+  const origin = request.headers.get("origin")
+  if (origin) {
+    if (isOriginAllowed(origin, requestOrigin)) {
+      return
+    }
+    throw new AuthorizationError("Request origin is not trusted.", "invalid_origin")
   }
 
-  throw new AuthorizationError("Request origin is not trusted.", "invalid_origin")
+  const fetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase()
+  if (
+    fetchSite &&
+    fetchSite !== "same-origin" &&
+    fetchSite !== "same-site" &&
+    fetchSite !== "none"
+  ) {
+    throw new AuthorizationError("Cross-site request rejected.", "invalid_origin")
+  }
+
+  const referer = request.headers.get("referer")?.trim()
+  if (referer) {
+    let refererOrigin: string
+    try {
+      refererOrigin = new URL(referer).origin
+    } catch {
+      throw new AuthorizationError("Request referer is malformed.", "invalid_origin")
+    }
+    if (!isOriginAllowed(refererOrigin, requestOrigin)) {
+      throw new AuthorizationError("Request referer origin is not trusted.", "invalid_origin")
+    }
+  }
 }
 
 export function sanitizeNextPath(

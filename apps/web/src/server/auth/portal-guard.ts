@@ -1,3 +1,4 @@
+import { headers as nextHeaders } from "next/headers"
 import { redirect } from "next/navigation"
 
 import { resolveServerActor } from "@/server/auth/session"
@@ -7,13 +8,26 @@ import {
   isStaffRole,
 } from "@/server/modules/identity/domain/access"
 
+function hasSessionCookie(headerStore: Headers): boolean {
+  const cookieHeader = headerStore.get("cookie") ?? ""
+  return (
+    cookieHeader.includes("better-auth.session_token=") ||
+    cookieHeader.includes("__Secure-better-auth.session_token=")
+  )
+}
+
 export async function requirePortalActor(options: {
   readonly portal: "client" | "admin"
   readonly nextPath: string
 }): Promise<ActorSessionContext> {
-  const actor = await resolveServerActor()
+  const headerStore = await nextHeaders()
+  const actor = await resolveServerActor(headerStore)
   if (!actor) {
-    redirect(`/login?next=${encodeURIComponent(options.nextPath)}`)
+    const encodedNext = encodeURIComponent(options.nextPath)
+    if (hasSessionCookie(headerStore)) {
+      redirect(`/session-expired?next=${encodedNext}`)
+    }
+    redirect(`/login?next=${encodedNext}`)
   }
 
   const gate = getTwoFactorGateState(actor)
