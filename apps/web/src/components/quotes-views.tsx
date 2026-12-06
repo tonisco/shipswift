@@ -72,6 +72,29 @@ function statusBadgeClass(status: string): string {
   }
 }
 
+function formatBookingStatusLabel(status: string): string {
+  switch (status) {
+    case "awaiting_carrier_confirmation":
+      return "Awaiting carrier confirmation"
+    case "confirmed":
+      return "Carrier confirmed"
+    case "rejected":
+      return "Booking rejected"
+    case "cancelled":
+      return "Booking cancelled"
+    default:
+      return status.replaceAll("_", " ")
+  }
+}
+
+function parseMajorToMinor(raw: string): number {
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0) {
+    return 0
+  }
+  return Math.round(num * 100)
+}
+
 export function QuotesDirectoryView({
   portal,
   initialQuotes,
@@ -87,6 +110,7 @@ export function QuotesDirectoryView({
 }) {
   const router = useRouter()
   const base = `/${portal}`
+  const [prevInitialQuotes, setPrevInitialQuotes] = useState(initialQuotes)
   const [addedQuotes, setAddedQuotes] = useState<readonly QuoteRequestView[]>([])
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<"all" | QuoteRequestStatus>("all")
@@ -94,6 +118,12 @@ export function QuotesDirectoryView({
     readonly items: readonly QuoteRequestView[]
     readonly nextCursor: string | null
   } | null>(null)
+
+  if (prevInitialQuotes !== initialQuotes) {
+    setPrevInitialQuotes(initialQuotes)
+    setAddedQuotes([])
+    setRemotePage(null)
+  }
   const [loadingDirectory, setLoadingDirectory] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
@@ -376,6 +406,7 @@ export function QuotesDirectoryView({
             <option value="quoted">Quoted</option>
             <option value="accepted">Accepted</option>
             <option value="expired">Expired</option>
+            <option value="cancelled">Cancelled</option>
           </select>
 
           {canCreateRequest ? (
@@ -610,7 +641,7 @@ export function NewQuoteRequestView({
 
       {portal === "admin" ? (
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-company" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-company" className="block text-xs font-bold text-ink">
             Assigned customer company
           </label>
           <select
@@ -634,7 +665,7 @@ export function NewQuoteRequestView({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-origin" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-origin" className="block text-xs font-bold text-ink">
             Origin city or port
           </label>
           <input
@@ -648,7 +679,7 @@ export function NewQuoteRequestView({
           />
         </div>
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-destination" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-destination" className="block text-xs font-bold text-ink">
             Destination city or port
           </label>
           <input
@@ -665,7 +696,7 @@ export function NewQuoteRequestView({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-service" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-service" className="block text-xs font-bold text-ink">
             Freight service
           </label>
           <select
@@ -682,7 +713,7 @@ export function NewQuoteRequestView({
           </select>
         </div>
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-date" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-date" className="block text-xs font-bold text-ink">
             Target ready date (optional)
           </label>
           <input
@@ -696,7 +727,7 @@ export function NewQuoteRequestView({
       </div>
 
       <div className="space-y-1.5">
-        <label htmlFor="new-quote-goods" className="text-ink block text-xs font-bold">
+        <label htmlFor="new-quote-goods" className="block text-xs font-bold text-ink">
           Goods description
         </label>
         <input
@@ -712,7 +743,7 @@ export function NewQuoteRequestView({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-packages" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-packages" className="block text-xs font-bold text-ink">
             Packages
           </label>
           <input
@@ -727,7 +758,7 @@ export function NewQuoteRequestView({
           />
         </div>
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-weight" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-weight" className="block text-xs font-bold text-ink">
             Gross weight (kg)
           </label>
           <input
@@ -745,7 +776,7 @@ export function NewQuoteRequestView({
 
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-length" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-length" className="block text-xs font-bold text-ink">
             Length (cm)
           </label>
           <input
@@ -760,7 +791,7 @@ export function NewQuoteRequestView({
           />
         </div>
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-width" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-width" className="block text-xs font-bold text-ink">
             Width (cm)
           </label>
           <input
@@ -775,7 +806,7 @@ export function NewQuoteRequestView({
           />
         </div>
         <div className="space-y-1.5">
-          <label htmlFor="new-quote-height" className="text-ink block text-xs font-bold">
+          <label htmlFor="new-quote-height" className="block text-xs font-bold text-ink">
             Height (cm)
           </label>
           <input
@@ -843,6 +874,8 @@ export function QuoteDetailView({
   canAcceptQuote,
   canEditPricing,
   canViewInternalMargins,
+  canApproveLoss = false,
+  currentUserId,
 }: {
   readonly portal: "client" | "admin"
   readonly initialQuote: QuoteRequestView
@@ -850,19 +883,39 @@ export function QuoteDetailView({
   readonly canAcceptQuote: boolean
   readonly canEditPricing: boolean
   readonly canViewInternalMargins: boolean
+  readonly canApproveLoss?: boolean
+  readonly currentUserId?: string
 }) {
   const router = useRouter()
   const [quoteOverride, setQuoteOverride] = useState<QuoteRequestView | null>(null)
   const [submittingAction, setSubmittingAction] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
+  const [lossApprovalReasonByVersion, setLossApprovalReasonByVersion] = useState<
+    Record<string, string>
+  >({})
 
   const quote = quoteOverride ?? initialQuote
+  const initialCargo = initialQuote.cargoItems[0]
   const [draftOrigin, setDraftOrigin] = useState(initialQuote.origin)
   const [draftDestination, setDraftDestination] = useState(initialQuote.destination)
-  const [draftGoods, setDraftGoods] = useState(initialQuote.cargoItems[0]?.goodsDescription ?? "")
+  const [draftService, setDraftService] = useState<ServiceMode>(
+    (SERVICE_MODES as readonly string[]).includes(initialQuote.service)
+      ? (initialQuote.service as ServiceMode)
+      : "Ocean freight",
+  )
+  const [draftPreferredDate, setDraftPreferredDate] = useState(
+    initialQuote.preferredDate ? formatDate(initialQuote.preferredDate) : "",
+  )
+  const [draftGoods, setDraftGoods] = useState(initialCargo?.goodsDescription ?? "")
+  const [draftPackages, setDraftPackages] = useState(String(initialCargo?.packageCount ?? 1))
+  const [draftWeightKg, setDraftWeightKg] = useState(String(initialCargo?.grossWeightKg ?? 100))
+  const [draftLengthCm, setDraftLengthCm] = useState(String(initialCargo?.lengthCm ?? 60))
+  const [draftWidthCm, setDraftWidthCm] = useState(String(initialCargo?.widthCm ?? 40))
+  const [draftHeightCm, setDraftHeightCm] = useState(String(initialCargo?.heightCm ?? 40))
 
-  const acceptKeyRef = useRef<string | null>(null)
+  const submitDraftKeyRef = useRef<string | null>(null)
+  const acceptKeysRef = useRef<Record<string, string>>({})
 
   const cargo = quote.cargoItems[0]
 
@@ -870,22 +923,30 @@ export function QuoteDetailView({
     setActionError(null)
     setActionMessage(null)
     setSubmittingAction(true)
+    if (submit && !submitDraftKeyRef.current) {
+      submitDraftKeyRef.current = generateIdempotencyKey("quote-submit")
+    }
     try {
       const updated = await webApiFetch<QuoteRequestView>(`/quotes/${quote.id}`, {
         method: "PATCH",
+        ...(submit && submitDraftKeyRef.current
+          ? { headers: { "Idempotency-Key": submitDraftKeyRef.current } }
+          : {}),
         body: JSON.stringify({
           origin: draftOrigin.trim(),
           destination: draftDestination.trim(),
+          service: draftService,
+          preferredDate: draftPreferredDate.trim() || null,
           submit,
           ...(cargo
             ? {
                 cargo: {
                   goodsDescription: draftGoods.trim(),
-                  packageCount: cargo.packageCount,
-                  grossWeightKg: cargo.grossWeightKg,
-                  lengthCm: cargo.lengthCm,
-                  widthCm: cargo.widthCm,
-                  heightCm: cargo.heightCm,
+                  packageCount: Number(draftPackages),
+                  grossWeightKg: Number(draftWeightKg),
+                  lengthCm: Number(draftLengthCm),
+                  widthCm: Number(draftWidthCm),
+                  heightCm: Number(draftHeightCm),
                 },
               }
             : {}),
@@ -903,12 +964,39 @@ export function QuoteDetailView({
     }
   }
 
+  async function handleApproveLoss(versionId: string) {
+    const reason = (lossApprovalReasonByVersion[versionId] ?? "").trim()
+    if (reason.length < 5) {
+      setActionError("Enter a finance approval reason (at least 5 characters).")
+      return
+    }
+    setActionError(null)
+    setActionMessage(null)
+    setSubmittingAction(true)
+    try {
+      await webApiFetch(`/quotes/${quote.id}/versions/${versionId}/approve-loss`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      })
+      const refreshed = await webApiFetch<QuoteRequestView>(`/quotes/${quote.id}`)
+      setQuoteOverride(refreshed)
+      setActionMessage("Loss-making quote version approved by finance.")
+      router.refresh()
+    } catch (caught) {
+      setActionError(
+        caught instanceof WebApiError ? caught.message : "Unable to approve loss-making quote.",
+      )
+    } finally {
+      setSubmittingAction(false)
+    }
+  }
+
   async function handleAcceptOffer(versionId: string) {
     setActionError(null)
     setActionMessage(null)
     setSubmittingAction(true)
-    if (!acceptKeyRef.current) {
-      acceptKeyRef.current = generateIdempotencyKey("accept")
+    if (!acceptKeysRef.current[versionId]) {
+      acceptKeysRef.current[versionId] = generateIdempotencyKey(`accept-${versionId}`)
     }
     try {
       const result = await webApiFetch<{
@@ -922,7 +1010,7 @@ export function QuoteDetailView({
       }>(`/quotes/${quote.id}/accept`, {
         method: "POST",
         headers: {
-          "Idempotency-Key": acceptKeyRef.current,
+          "Idempotency-Key": acceptKeysRef.current[versionId],
         },
         body: JSON.stringify({ versionId }),
       })
@@ -1004,25 +1092,41 @@ export function QuoteDetailView({
       <div className="grid gap-6 lg:grid-cols-[1.25fr_0.9fr]">
         <div className="space-y-6">
           {quote.booking ? (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-5">
+            <div
+              className={`rounded-xl border p-5 ${
+                quote.booking.status === "confirmed"
+                  ? "border-emerald-300 bg-emerald-50"
+                  : quote.booking.status === "rejected" || quote.booking.status === "cancelled"
+                    ? "border-red-300 bg-red-50"
+                    : "border-amber-300 bg-amber-50"
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="text-xs font-bold tracking-wider text-amber-900 uppercase">
-                    Booking request created
+                  <p className="text-xs font-bold tracking-wider text-navy uppercase">
+                    Booking record
                   </p>
                   <h3 className="mt-1 text-lg font-bold text-navy">{quote.booking.reference}</h3>
                 </div>
-                <span className="rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900">
-                  Awaiting carrier confirmation
+                <span
+                  className={`rounded-full border px-3 py-1 text-xs font-bold ${statusBadgeClass(quote.booking.status)}`}
+                >
+                  {formatBookingStatusLabel(quote.booking.status)}
                 </span>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-amber-950">
+              <p className="mt-2 text-xs leading-relaxed text-navy">
                 Agreed offer total:{" "}
                 <strong>
                   {formatMoney(quote.booking.currency, quote.booking.agreedSellingMinor)}
                 </strong>
-                . This record is a submitted booking request awaiting operations and carrier
-                confirmation — not an issued carrier confirmation yet.
+                .{" "}
+                {quote.booking.status === "confirmed"
+                  ? "Carrier confirmation has been recorded and a shipment workspace is active."
+                  : quote.booking.status === "rejected"
+                    ? "Carrier confirmation was rejected. Review the booking details for next steps."
+                    : quote.booking.status === "cancelled"
+                      ? "This booking request has been cancelled."
+                      : "This record is a submitted booking request awaiting operations and carrier confirmation — not an issued carrier confirmation yet."}
               </p>
               <div className="mt-3">
                 <Link
@@ -1064,6 +1168,35 @@ export function QuoteDetailView({
                     className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
                   />
                 </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-service" className="text-xs font-bold text-navy">
+                    Freight service
+                  </label>
+                  <select
+                    id="draft-service"
+                    value={draftService}
+                    onChange={(e) => setDraftService(e.target.value as ServiceMode)}
+                    className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
+                  >
+                    {SERVICE_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {mode}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-date" className="text-xs font-bold text-navy">
+                    Target ready date
+                  </label>
+                  <input
+                    id="draft-date"
+                    type="date"
+                    value={draftPreferredDate}
+                    onChange={(e) => setDraftPreferredDate(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+                  />
+                </div>
               </div>
               <div className="space-y-1">
                 <label htmlFor="draft-goods" className="text-xs font-bold text-navy">
@@ -1076,6 +1209,77 @@ export function QuoteDetailView({
                   onChange={(e) => setDraftGoods(e.target.value)}
                   className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
                 />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-5">
+                <div className="space-y-1">
+                  <label htmlFor="draft-packages" className="text-xs font-bold text-navy">
+                    Packages
+                  </label>
+                  <input
+                    id="draft-packages"
+                    type="number"
+                    min={1}
+                    value={draftPackages}
+                    onChange={(e) => setDraftPackages(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-weight" className="text-xs font-bold text-navy">
+                    Weight (kg)
+                  </label>
+                  <input
+                    id="draft-weight"
+                    type="number"
+                    min={0.1}
+                    step="0.1"
+                    value={draftWeightKg}
+                    onChange={(e) => setDraftWeightKg(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-length" className="text-xs font-bold text-navy">
+                    Length (cm)
+                  </label>
+                  <input
+                    id="draft-length"
+                    type="number"
+                    min={1}
+                    step="0.1"
+                    value={draftLengthCm}
+                    onChange={(e) => setDraftLengthCm(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-width" className="text-xs font-bold text-navy">
+                    Width (cm)
+                  </label>
+                  <input
+                    id="draft-width"
+                    type="number"
+                    min={1}
+                    step="0.1"
+                    value={draftWidthCm}
+                    onChange={(e) => setDraftWidthCm(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="draft-height" className="text-xs font-bold text-navy">
+                    Height (cm)
+                  </label>
+                  <input
+                    id="draft-height"
+                    type="number"
+                    min={1}
+                    step="0.1"
+                    value={draftHeightCm}
+                    onChange={(e) => setDraftHeightCm(e.target.value)}
+                    className="min-h-10 w-full rounded-md border border-border px-2.5 text-sm"
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1176,7 +1380,7 @@ export function QuoteDetailView({
                     </div>
 
                     {version.customerNote ? (
-                      <div className="bg-surface rounded-lg border border-border p-3 text-xs text-navy">
+                      <div className="rounded-lg border border-border bg-surface p-3 text-xs text-navy">
                         <span className="font-bold">Commercial terms: </span>
                         <span>{version.customerNote}</span>
                       </div>
@@ -1202,6 +1406,49 @@ export function QuoteDetailView({
                         {version.internalNote ? (
                           <div>Internal note: {version.internalNote}</div>
                         ) : null}
+                        {version.lossApprovalStatus &&
+                        version.lossApprovalStatus !== "not_required" ? (
+                          <div className="mt-1 font-semibold">
+                            Loss-making approval status:{" "}
+                            <span className="uppercase">{version.lossApprovalStatus}</span>
+                            {version.lossApprovalReason ? ` · ${version.lossApprovalReason}` : ""}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {canApproveLoss &&
+                    version.status === "draft" &&
+                    version.lossApprovalStatus === "pending" &&
+                    version.createdById !== currentUserId ? (
+                      <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+                        <p className="font-bold text-amber-950">
+                          Independent finance approval required before operations can issue this
+                          loss-making offer.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            type="text"
+                            aria-label="Finance approval reason"
+                            value={lossApprovalReasonByVersion[version.id] ?? ""}
+                            onChange={(e) =>
+                              setLossApprovalReasonByVersion((prev) => ({
+                                ...prev,
+                                [version.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Strategic lane retention / approved margin exception"
+                            className="min-h-9 flex-1 rounded border border-border bg-white px-2.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={submittingAction}
+                            onClick={() => void handleApproveLoss(version.id)}
+                            className="min-h-9 rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                          >
+                            Approve loss quote
+                          </button>
+                        </div>
                       </div>
                     ) : null}
 
@@ -1270,7 +1517,7 @@ export function QuoteDetailView({
               {quote.routeLegs.map((leg) => (
                 <div
                   key={leg.id}
-                  className="bg-surface rounded-lg border border-border px-3 py-2 text-xs"
+                  className="rounded-lg border border-border bg-surface px-3 py-2 text-xs"
                 >
                   <div className="font-bold text-navy">
                     Leg {leg.sequence}: {leg.origin} → {leg.destination}
@@ -1308,6 +1555,7 @@ export function QuotePricingEditorView({
   const router = useRouter()
   const existingDraft = quote.versions.find((v) => v.status === "draft") ?? null
   const seedVersion = existingDraft ?? quote.versions[0] ?? null
+  const [draftVersionId, setDraftVersionId] = useState<string | null>(existingDraft?.id ?? null)
 
   const [currency, setCurrency] = useState(seedVersion?.currency ?? "USD")
   const [validUntil, setValidUntil] = useState(
@@ -1365,12 +1613,19 @@ export function QuotePricingEditorView({
   const parsedLines = lines.map((line) => ({
     label: line.label.trim(),
     category: line.category,
-    amountMinor: Math.max(0, Math.round(Number(line.sellingMajor || 0) * 100)),
-    estimatedCostMinor: Math.max(0, Math.round(Number(line.costMajor || 0) * 100)),
+    amountMinor: parseMajorToMinor(line.sellingMajor),
+    estimatedCostMinor: parseMajorToMinor(line.costMajor),
   }))
 
   const totalSellingMinor = parsedLines.reduce((sum, l) => sum + l.amountMinor, 0)
   const totalCostMinor = parsedLines.reduce((sum, l) => sum + l.estimatedCostMinor, 0)
+  const isLossMaking = totalCostMinor > totalSellingMinor
+  const hasIndependentLossApproval =
+    !isLossMaking ||
+    (existingDraft?.id === draftVersionId &&
+      existingDraft?.lossApprovalStatus === "approved" &&
+      existingDraft?.totalAmountMinor === totalSellingMinor &&
+      existingDraft?.estimatedCarrierCostMinor === totalCostMinor)
 
   async function saveOrIssue(shouldIssue: boolean) {
     setError(null)
@@ -1388,18 +1643,19 @@ export function QuotePricingEditorView({
         chargeLines: parsedLines,
       }
 
-      const savedVersion = existingDraft
-        ? await webApiFetch<QuoteVersionPublic>(
-            `/quotes/${quote.id}/versions/${existingDraft.id}`,
-            {
-              method: "PATCH",
-              body: JSON.stringify(payload),
-            },
-          )
+      const savedVersion = draftVersionId
+        ? await webApiFetch<QuoteVersionPublic>(`/quotes/${quote.id}/versions/${draftVersionId}`, {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          })
         : await webApiFetch<QuoteVersionPublic>(`/quotes/${quote.id}/versions`, {
             method: "POST",
             body: JSON.stringify(payload),
           })
+
+      if (!draftVersionId) {
+        setDraftVersionId(savedVersion.id)
+      }
 
       if (shouldIssue) {
         await webApiFetch<QuoteRequestView>(
@@ -1620,7 +1876,7 @@ export function QuotePricingEditorView({
           </div>
         </div>
 
-        <div className="bg-surface grid gap-4 rounded-lg border border-border p-4 text-xs sm:grid-cols-3">
+        <div className="grid gap-4 rounded-lg border border-border bg-surface p-4 text-xs sm:grid-cols-3">
           <div>
             <span className="text-muted-foreground">Customer selling total</span>
             <p className="mt-1 text-base font-bold text-navy">
@@ -1640,6 +1896,17 @@ export function QuotePricingEditorView({
             </p>
           </div>
         </div>
+
+        {isLossMaking ? (
+          <div
+            role="status"
+            className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
+          >
+            {hasIndependentLossApproval
+              ? "Negative-margin offer has independent finance approval and is ready to issue."
+              : "Negative gross margin detected. Save this draft version and obtain independent finance approval on the quote detail page before issuing."}
+          </div>
+        ) : null}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -1681,7 +1948,7 @@ export function QuotePricingEditorView({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || !hasIndependentLossApproval}
             onClick={() => saveOrIssue(true)}
             className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-6 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
           >

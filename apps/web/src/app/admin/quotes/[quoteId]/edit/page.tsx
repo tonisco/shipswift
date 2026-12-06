@@ -69,7 +69,7 @@ export default function AdminQuoteEditorPage({
   return (
     <Suspense
       fallback={
-        <div className="bg-surface flex min-h-screen items-center justify-center text-sm font-medium text-muted-foreground">
+        <div className="flex min-h-screen items-center justify-center bg-surface text-sm font-medium text-muted-foreground">
           Loading quote pricing editor...
         </div>
       }

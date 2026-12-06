@@ -61,6 +61,8 @@ async function AdminQuoteDetailInner({
         canAcceptQuote={false}
         canEditPricing={actor.staffRole === "operations"}
         canViewInternalMargins={canViewInternalMargins}
+        canApproveLoss={actor.staffRole === "finance"}
+        currentUserId={actor.userId}
       />
     </WorkspaceShell>
   )
@@ -74,7 +76,7 @@ export default function AdminQuoteDetailPage({
   return (
     <Suspense
       fallback={
-        <div className="bg-surface flex min-h-screen items-center justify-center text-sm font-medium text-muted-foreground">
+        <div className="flex min-h-screen items-center justify-center bg-surface text-sm font-medium text-muted-foreground">
           Loading quote details...
         </div>
       }
