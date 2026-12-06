@@ -43,7 +43,7 @@ import { PortalPageFrame } from "./portal-page-frame"
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const SUSPENSE_FALLBACK = (
-  <div className="bg-surface flex min-h-screen items-center justify-center text-sm font-medium text-muted-foreground">
+  <div className="flex min-h-screen items-center justify-center bg-surface text-sm font-medium text-muted-foreground">
     Loading workspace...
   </div>
 )
@@ -185,11 +185,30 @@ async function PortalBookingChangeInner({
       portal={portal}
       nextPath={`/${portal}/bookings/${bookingId}/${type}`}
       title={type === "amendment" ? "Booking amendment" : "Booking cancellation"}
-      subtitle="Requests stay pending until operations reviews carrier feasibility."
+      subtitle={
+        portal === "admin"
+          ? "Review customer change requests and record operations decisions."
+          : "Requests stay pending until operations reviews carrier feasibility."
+      }
       render={async (actor) => {
-        const booking = await runPortalRead(() =>
-          getBookingForActor(createFulfilmentRepo(), actor, bookingId),
-        )
+        const repo = createFulfilmentRepo()
+        if (portal === "admin") {
+          const [booking, page] = await Promise.all([
+            runPortalRead(() => getBookingForActor(repo, actor, bookingId)),
+            runPortalRead(() => listBookingChangeRequestsForActor(repo, actor, { limit: 50 })),
+          ])
+          const matching = page.items.filter(
+            (item) => item.bookingId === booking.id && item.type === type,
+          )
+          return (
+            <BookingRequestsDirectoryView
+              portal="admin"
+              initialRequests={matching}
+              canDecide={actor.staffRole === "operations"}
+            />
+          )
+        }
+        const booking = await runPortalRead(() => getBookingForActor(repo, actor, bookingId))
         return <BookingChangeFormView portal={portal} booking={booking} type={type} />
       }}
     />
@@ -300,11 +319,16 @@ async function PortalShipmentDetailInner({
           portal === "admin" &&
           actor.staffRole === "operations" &&
           isStaffAssignedToCompany(actor, shipment.companyId)
+        const viewerCompanyId =
+          actor.activeCompanyId ??
+          actor.memberships.find((m) => m.status === "active")?.companyId ??
+          null
         return (
           <ShipmentDetailView
             portal={portal}
             initialShipment={shipment}
             canManageOps={canManageOps}
+            viewerCompanyId={viewerCompanyId}
           />
         )
       }}

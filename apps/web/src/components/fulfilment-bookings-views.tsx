@@ -526,7 +526,7 @@ export function BookingDetailView({
                 </div>
               ) : null}
               {booking.collectionAddressSnapshot ? (
-                <div className="bg-surface rounded-md border border-border p-2.5">
+                <div className="rounded-md border border-border bg-surface p-2.5">
                   <div className="font-bold text-navy">Collection snapshot</div>
                   <div className="mt-1 text-muted-foreground">
                     {booking.collectionAddressSnapshot.companyName} ·{" "}
@@ -536,7 +536,7 @@ export function BookingDetailView({
                 </div>
               ) : null}
               {booking.deliveryAddressSnapshot ? (
-                <div className="bg-surface rounded-md border border-border p-2.5">
+                <div className="rounded-md border border-border bg-surface p-2.5">
                   <div className="font-bold text-navy">Delivery snapshot</div>
                   <div className="mt-1 text-muted-foreground">
                     {booking.deliveryAddressSnapshot.companyName} ·{" "}
@@ -552,7 +552,7 @@ export function BookingDetailView({
               <h3 className="text-sm font-bold text-navy">Cargo invoices</h3>
               <ul className="mt-3 space-y-2 text-xs">
                 {booking.cargoInvoices.map((ci) => (
-                  <li key={ci.id} className="bg-surface rounded-md border border-border p-2.5">
+                  <li key={ci.id} className="rounded-md border border-border bg-surface p-2.5">
                     <div className="flex justify-between gap-2 font-bold text-navy">
                       <span>{ci.reference}</span>
                       <span className="capitalize">{ci.status.replaceAll("_", " ")}</span>
@@ -909,14 +909,14 @@ export function BookingRequestsDirectoryView({
                 </div>
 
                 {item.decisionReason ? (
-                  <div className="bg-surface rounded-lg border border-border p-3 text-xs text-navy">
+                  <div className="rounded-lg border border-border bg-surface p-3 text-xs text-navy">
                     <strong>Decision note:</strong> {item.decisionReason}
                     {item.carrierOutcome ? ` · Carrier outcome: ${item.carrierOutcome}` : ""}
                   </div>
                 ) : null}
 
                 {canDecide && item.status === "pending_review" ? (
-                  <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-4">
+                  <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-5">
                     <select
                       aria-label={`Decision for ${item.reference}`}
                       value={draft.decision}
@@ -946,6 +946,19 @@ export function BookingRequestsDirectoryView({
                         }))
                       }
                       className="min-h-10 rounded-md border border-border px-3 text-xs sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Carrier outcome for ${item.reference}`}
+                      placeholder="Carrier outcome (optional)"
+                      value={draft.carrierOutcome}
+                      onChange={(e) =>
+                        setDecisionMap((prev) => ({
+                          ...prev,
+                          [item.id]: { ...draft, carrierOutcome: e.target.value },
+                        }))
+                      }
+                      className="min-h-10 rounded-md border border-border px-3 text-xs"
                     />
                     <button
                       type="button"

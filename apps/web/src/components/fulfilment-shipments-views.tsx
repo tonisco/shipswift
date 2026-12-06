@@ -21,6 +21,7 @@ import type {
   CargoInvoiceView,
   CarrierView,
   IntakeCondition,
+  ShipmentPartyRole,
   ShipmentStatus,
   ShipmentView,
 } from "@/server/modules/fulfilment/domain/fulfilment"
@@ -217,7 +218,7 @@ export function ShipmentsDirectoryView({
           <div className="overflow-x-auto rounded-xl border border-border bg-white">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="bg-surface border-b border-border text-muted-foreground">
+                <tr className="border-b border-border bg-surface text-muted-foreground">
                   <th className="px-4 py-3 font-bold">Shipment</th>
                   <th className="px-4 py-3 font-bold">Route</th>
                   <th className="px-4 py-3 font-bold">Status</th>
@@ -287,10 +288,12 @@ export function ShipmentDetailView({
   portal,
   initialShipment,
   canManageOps,
+  viewerCompanyId = null,
 }: {
   readonly portal: "client" | "admin"
   readonly initialShipment: ShipmentView
   readonly canManageOps: boolean
+  readonly viewerCompanyId?: string | null
 }) {
   const router = useRouter()
   const base = `/${portal}`
@@ -304,6 +307,7 @@ export function ShipmentDetailView({
   const [goodsSummary, setGoodsSummary] = useState("Commercial cartons")
   const [declaredValue, setDeclaredValue] = useState("2500")
   const [replacingInvoiceId, setReplacingInvoiceId] = useState<string | null>(null)
+  const [replacementConfirmed, setReplacementConfirmed] = useState(false)
   const [replacementBooking, setReplacementBooking] = useState<{
     readonly id: string
     readonly reference: string
@@ -319,6 +323,8 @@ export function ShipmentDetailView({
   const canSubmitCargoInvoice = canManageOps || roleSet.has("sender")
   const canSeePickup = canManageOps || roleSet.has("sender")
   const canSeeDelivery = canManageOps || roleSet.has("recipient")
+  const canViewBooking =
+    portal === "admin" || !viewerCompanyId || viewerCompanyId === shipment.companyId
   const isAtOriginIntake = shipment.status === "booked" || shipment.status === "awaiting_pickup"
 
   const replacementInvoice = shipment.cargoInvoices.find((inv) => inv.replacesInvoiceId !== null)
@@ -362,6 +368,7 @@ export function ShipmentDetailView({
       const refreshed = await webApiFetch<ShipmentView>(`/shipments/${shipment.id}`)
       setShipment(refreshed)
       setReplacingInvoiceId(null)
+      setReplacementConfirmed(false)
       if (isReplacement) {
         setReplacementBooking({
           id: created.bookingId,
@@ -376,6 +383,31 @@ export function ShipmentDetailView({
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to submit cargo invoice.")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleSubmitDraftCargoInvoice(invoiceId: string) {
+    setError(null)
+    setMessage(null)
+    setSubmitting(true)
+    try {
+      const updated = await webApiFetch<CargoInvoiceView>(
+        `/shipments/${shipment.id}/cargo-invoices/${invoiceId}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ submit: true }),
+        },
+      )
+      const refreshed = await webApiFetch<ShipmentView>(`/shipments/${shipment.id}`)
+      setShipment(refreshed)
+      setMessage(`Cargo invoice ${updated.reference} submitted for origin intake inspection.`)
+      router.refresh()
+    } catch (caught) {
+      setError(
+        caught instanceof WebApiError ? caught.message : "Unable to submit draft cargo invoice.",
+      )
     } finally {
       setSubmitting(false)
     }
@@ -433,7 +465,7 @@ export function ShipmentDetailView({
               {shipment.viewerPartyRoles.map((role) => (
                 <span
                   key={role}
-                  className="bg-surface rounded-full border border-border px-2 py-0.5 text-[10px] font-bold text-navy uppercase"
+                  className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-bold text-navy uppercase"
                 >
                   {role}
                 </span>
@@ -470,12 +502,14 @@ export function ShipmentDetailView({
                 Delivery handoff
               </Link>
             ) : null}
-            <Link
-              href={`${base}/bookings/${shipment.bookingId}`}
-              className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy hover:bg-slate-50"
-            >
-              Booking {shipment.bookingReference}
-            </Link>
+            {canViewBooking ? (
+              <Link
+                href={`${base}/bookings/${shipment.bookingId}`}
+                className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy hover:bg-slate-50"
+              >
+                Booking {shipment.bookingReference}
+              </Link>
+            ) : null}
           </div>
         </div>
       </div>
@@ -526,7 +560,7 @@ export function ShipmentDetailView({
             ) : (
               <ol className="mt-4 space-y-3">
                 {shipment.events.map((event) => (
-                  <li key={event.id} className="bg-surface rounded-lg border border-border p-4">
+                  <li key={event.id} className="rounded-lg border border-border bg-surface p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="size-4 text-emerald-700" aria-hidden="true" />
@@ -580,7 +614,7 @@ export function ShipmentDetailView({
                   {shipment.cargoInvoices.map((invoice) => (
                     <div
                       key={invoice.id}
-                      className="bg-surface space-y-2 rounded-lg border border-border p-4 text-xs"
+                      className="space-y-2 rounded-lg border border-border bg-surface p-4 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="font-bold text-navy">
@@ -623,12 +657,24 @@ export function ShipmentDetailView({
                           </span>
                           <ArrowRight className="size-3.5" aria-hidden="true" />
                         </Link>
+                      ) : invoice.status === "draft" && canSubmitCargoInvoice ? (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleSubmitDraftCargoInvoice(invoice.id)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-orange px-3 py-1.5 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                          <span>Submit draft</span>
+                        </button>
                       ) : invoice.status === "rejected_at_intake" && canSubmitCargoInvoice ? (
                         <button
                           type="button"
                           onClick={() => {
                             setReplacingInvoiceId(invoice.id)
                             setGoodsSummary(invoice.goodsSummary)
+                            setDeclaredValue((invoice.declaredValueMinor / 100).toFixed(2))
+                            setReplacementConfirmed(false)
                             setCartonCount(
                               String(
                                 invoice.intakeInspection?.observedCartons ??
@@ -777,10 +823,26 @@ export function ShipmentDetailView({
                       />
                     </div>
                   </div>
+                  {replacingInvoiceId ? (
+                    <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                      <input
+                        type="checkbox"
+                        checked={replacementConfirmed}
+                        onChange={(e) => setReplacementConfirmed(e.target.checked)}
+                        className="mt-0.5 size-4 rounded border-border"
+                      />
+                      <span>
+                        I confirm the replacement cargo condition, declared carton count, and value
+                        reflect physical rework or replacement stock.
+                      </span>
+                    </label>
+                  ) : null}
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="submit"
-                      disabled={submitting}
+                      disabled={
+                        submitting || (replacingInvoiceId !== null && !replacementConfirmed)
+                      }
                       className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
                     >
                       Submit cargo invoice
@@ -788,7 +850,10 @@ export function ShipmentDetailView({
                     {replacingInvoiceId ? (
                       <button
                         type="button"
-                        onClick={() => setReplacingInvoiceId(null)}
+                        onClick={() => {
+                          setReplacingInvoiceId(null)
+                          setReplacementConfirmed(false)
+                        }}
                         className="inline-flex min-h-10 items-center rounded-md border border-border px-3 text-xs font-bold text-navy"
                       >
                         Cancel replacement
@@ -861,7 +926,7 @@ export function ShipmentDetailView({
                   {shipment.pickups.map((pickup) => (
                     <li
                       key={pickup.id}
-                      className="bg-surface flex items-center justify-between gap-2 rounded-md border border-border p-3"
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface p-3"
                     >
                       <div>
                         <div className="font-bold text-navy">{pickup.reference}</div>
@@ -933,6 +998,21 @@ export function AdminShipmentUpdateView({
   const [nextMilestone, setNextMilestone] = useState(shipment.nextMilestone ?? "")
   const [occurredAt, setOccurredAt] = useState("")
   const [carrierId, setCarrierId] = useState(shipment.carrierId ?? "")
+  const [estimatedArrivalAt, setEstimatedArrivalAt] = useState(
+    shipment.estimatedArrivalAt
+      ? new Date(shipment.estimatedArrivalAt).toISOString().slice(0, 16)
+      : "",
+  )
+  const [parties, setParties] = useState(
+    shipment.parties.map((party) => ({
+      companyId: party.companyId,
+      companyName: party.companyName,
+      role: party.role,
+      active: party.active,
+    })),
+  )
+  const [newPartyCompanyId, setNewPartyCompanyId] = useState("")
+  const [newPartyRole, setNewPartyRole] = useState<ShipmentPartyRole>("recipient")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -978,6 +1058,19 @@ export function AdminShipmentUpdateView({
     }
   }
 
+  function handleAddParty() {
+    const trimmed = newPartyCompanyId.trim()
+    if (!trimmed) return
+    setParties((prev) => {
+      const idx = prev.findIndex((p) => p.companyId === trimmed && p.role === newPartyRole)
+      if (idx >= 0) {
+        return prev.map((p, index) => (index === idx ? { ...p, active: true } : p))
+      }
+      return [...prev, { companyId: trimmed, companyName: null, role: newPartyRole, active: true }]
+    })
+    setNewPartyCompanyId("")
+  }
+
   async function handleUpdateAssignment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
@@ -988,7 +1081,15 @@ export function AdminShipmentUpdateView({
         method: "PATCH",
         body: JSON.stringify({
           carrierId: carrierId || null,
+          estimatedArrivalAt: estimatedArrivalAt
+            ? new Date(estimatedArrivalAt).toISOString()
+            : null,
           nextMilestone: nextMilestone.trim() || null,
+          parties: parties.map((p) => ({
+            companyId: p.companyId,
+            role: p.role,
+            active: p.active,
+          })),
         }),
       })
       setMessage("Shipment assignment updated.")
@@ -1045,18 +1146,12 @@ export function AdminShipmentUpdateView({
 
       {awaitingReplacementIntake ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
-          Origin intake inspection required: record and accept the replacement cargo invoice on{" "}
+          Origin intake inspection required: record and accept replacement cargo invoice{" "}
+          {replacementInvoice ? <strong>{replacementInvoice.reference}</strong> : null} on{" "}
           <Link href={`/admin/shipments/${shipment.id}`} className="font-bold underline">
             the shipment page
           </Link>{" "}
           before dispatching (in transit / customs review) or recording delivery.
-        </div>
-      ) : null}
-
-      {awaitingReplacementIntake && replacementInvoice ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
-          Origin intake inspection required: inspect and accept replacement cargo invoice{" "}
-          <strong>{replacementInvoice.reference}</strong> before dispatching or recording delivery.
         </div>
       ) : null}
 
@@ -1198,6 +1293,78 @@ export function AdminShipmentUpdateView({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="assign-eta" className="text-xs font-bold text-navy">
+              Estimated arrival (ETA)
+            </label>
+            <input
+              id="assign-eta"
+              type="datetime-local"
+              value={estimatedArrivalAt}
+              onChange={(e) => setEstimatedArrivalAt(e.target.value)}
+              className="min-h-11 w-full rounded-md border border-border px-3 text-sm"
+            />
+          </div>
+          <div className="space-y-2 border-t border-border pt-3">
+            <div className="text-xs font-bold text-navy">Shipment party assignments</div>
+            {parties.length > 0 ? (
+              <div className="space-y-1.5">
+                {parties.map((party) => (
+                  <label
+                    key={`${party.companyId}-${party.role}`}
+                    className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs"
+                  >
+                    <span className="truncate text-navy">
+                      <strong>{party.role}</strong> · {party.companyName ?? party.companyId}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={party.active}
+                      onChange={(e) =>
+                        setParties((prev) =>
+                          prev.map((item) =>
+                            item.companyId === party.companyId && item.role === party.role
+                              ? { ...item, active: e.target.checked }
+                              : item,
+                          ),
+                        )
+                      }
+                      className="size-4 rounded border-border"
+                    />
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">No explicit party roles assigned.</p>
+            )}
+            <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
+              <input
+                type="text"
+                aria-label="Party company ID"
+                placeholder="Company UUID"
+                value={newPartyCompanyId}
+                onChange={(e) => setNewPartyCompanyId(e.target.value)}
+                className="min-h-9 rounded-md border border-border px-2.5 text-xs"
+              />
+              <select
+                aria-label="Party role"
+                value={newPartyRole}
+                onChange={(e) => setNewPartyRole(e.target.value as ShipmentPartyRole)}
+                className="min-h-9 rounded-md border border-border bg-white px-2 text-xs"
+              >
+                <option value="sender">Sender</option>
+                <option value="recipient">Recipient</option>
+                <option value="payer">Payer</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleAddParty}
+                className="inline-flex min-h-9 items-center rounded-md border border-border px-3 text-xs font-bold text-navy hover:bg-slate-50"
+              >
+                Add
+              </button>
+            </div>
           </div>
           <button
             type="submit"
