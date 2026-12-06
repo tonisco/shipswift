@@ -1,6 +1,6 @@
 import type { NextConfig } from "next"
 
-const R1_LEGACY_REDIRECTS = [
+const LEGACY_REDIRECTS = [
   ["/index.html", "/"],
   ["/app.html", "/app"],
   ["/about.html", "/about"],
@@ -48,6 +48,7 @@ const R1_LEGACY_REDIRECTS = [
   ["/admin-customer.html", "/admin/customers"],
   ["/admin-activity-log.html", "/admin/activity"],
   ["/quote.html", "/quote"],
+  ["/tracking.html", "/tracking"],
   ["/client-dashboard.html", "/client/dashboard"],
   ["/admin-dashboard.html", "/admin/dashboard"],
   ["/client-quotes.html", "/client/quotes"],
@@ -57,6 +58,62 @@ const R1_LEGACY_REDIRECTS = [
   ["/admin-quote.html", "/admin/quotes"],
   ["/admin-new-shipment.html", "/admin/shipments/new"],
   ["/admin-quote-editor.html", "/admin/quotes"],
+  ["/client-booking.html", "/client/shipments"],
+  ["/client-booking-confirmation.html", "/client/shipments"],
+  ["/client-shipments.html", "/client/shipments"],
+  ["/client-shipment.html", "/client/shipments"],
+  ["/client-pickups.html", "/client/pickups"],
+  ["/client-pickup.html", "/client/pickups"],
+  ["/client-delivery.html", "/client/shipments"],
+  ["/client-booking-requests.html", "/client/booking-requests"],
+  ["/client-booking-amendment.html", "/client/booking-requests"],
+  ["/client-booking-cancellation.html", "/client/booking-requests"],
+  ["/client-addresses.html", "/client/addresses"],
+  ["/client-notifications.html", "/client/notifications"],
+  ["/admin-booking.html", "/admin/shipments"],
+  ["/admin-booking-confirmation.html", "/admin/shipments"],
+  ["/admin-shipments.html", "/admin/shipments"],
+  ["/admin-shipment.html", "/admin/shipments"],
+  ["/admin-shipment-update.html", "/admin/shipments"],
+  ["/admin-pickups.html", "/admin/pickups"],
+  ["/admin-pickup.html", "/admin/pickups"],
+  ["/admin-delivery.html", "/admin/shipments"],
+  ["/admin-booking-requests.html", "/admin/booking-requests"],
+  ["/admin-booking-amendment.html", "/admin/booking-requests"],
+  ["/admin-booking-cancellation.html", "/admin/booking-requests"],
+  ["/admin-addresses.html", "/admin/addresses"],
+  ["/admin-notifications.html", "/admin/notifications"],
+] as const
+
+const NEW_QUERY_REDIRECTS = [
+  ["/client-pickup.html", "/client/pickups"],
+  ["/admin-pickup.html", "/admin/pickups"],
+  ["/client-booking-amendment.html", "/client/booking-requests"],
+  ["/admin-booking-amendment.html", "/admin/booking-requests"],
+  ["/client-booking-cancellation.html", "/client/booking-requests"],
+  ["/admin-booking-cancellation.html", "/admin/booking-requests"],
+] as const
+
+const DETAIL_ID_REDIRECTS = [
+  ["/admin-customer.html", "/admin/customers/:id"],
+  ["/client-quote.html", "/client/quotes/:id"],
+  ["/admin-quote.html", "/admin/quotes/:id"],
+  ["/admin-quote-editor.html", "/admin/quotes/:id/edit"],
+  ["/client-booking.html", "/client/bookings/:id"],
+  ["/admin-booking.html", "/admin/bookings/:id"],
+  ["/client-booking-confirmation.html", "/client/bookings/:id/confirmation"],
+  ["/admin-booking-confirmation.html", "/admin/bookings/:id/confirmation"],
+  ["/client-shipment.html", "/client/shipments/:id"],
+  ["/admin-shipment.html", "/admin/shipments/:id"],
+  ["/admin-shipment-update.html", "/admin/shipments/:id/update"],
+  ["/client-pickup.html", "/client/pickups/:id"],
+  ["/admin-pickup.html", "/admin/pickups/:id"],
+  ["/client-delivery.html", "/client/shipments/:id/delivery"],
+  ["/admin-delivery.html", "/admin/shipments/:id/delivery"],
+  ["/client-booking-amendment.html", "/client/bookings/:id/amendment"],
+  ["/admin-booking-amendment.html", "/admin/bookings/:id/amendment"],
+  ["/client-booking-cancellation.html", "/client/bookings/:id/cancellation"],
+  ["/admin-booking-cancellation.html", "/admin/bookings/:id/cancellation"],
 ] as const
 
 const nextConfig: NextConfig = {
@@ -66,11 +123,25 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   async redirects() {
-    return R1_LEGACY_REDIRECTS.map(([source, destination]) => ({
-      source,
-      destination,
-      permanent: false,
-    }))
+    return [
+      ...NEW_QUERY_REDIRECTS.map(([source, destination]) => ({
+        source,
+        has: [{ type: "query" as const, key: "id", value: "new" }],
+        destination,
+        permanent: false,
+      })),
+      ...DETAIL_ID_REDIRECTS.map(([source, destination]) => ({
+        source,
+        has: [{ type: "query" as const, key: "id", value: "(?<id>[^/]+)" }],
+        destination,
+        permanent: false,
+      })),
+      ...LEGACY_REDIRECTS.map(([source, destination]) => ({
+        source,
+        destination,
+        permanent: false,
+      })),
+    ]
   },
 }
 

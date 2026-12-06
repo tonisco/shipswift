@@ -105,6 +105,11 @@ export const SHIPPING_GUIDES: readonly GuideArticle[] = [
   },
 ]
 
+export function getGuideBySlug(slug: string): GuideArticle | undefined {
+  const normalized = slug.replace(/^guide-/, "")
+  return SHIPPING_GUIDES.find((item) => item.slug === normalized)
+}
+
 export interface ServiceLandingConfig {
   readonly slug: string
   readonly name: string
