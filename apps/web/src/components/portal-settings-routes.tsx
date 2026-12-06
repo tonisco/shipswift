@@ -194,12 +194,14 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                   >
                     All quotes
                   </Link>
-                  <Link
-                    href={`${base}/shipments/new`}
-                    className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
-                  >
-                    New quote request
-                  </Link>
+                  {portal === "client" || actor.staffRole === "operations" ? (
+                    <Link
+                      href={`${base}/shipments/new`}
+                      className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
+                    >
+                      New quote request
+                    </Link>
+                  ) : null}
                 </div>
               </div>
 
@@ -362,13 +364,26 @@ export function PortalSecuritySettingsPage({ portal }: { readonly portal: "clien
       nextPath={`/${portal}/settings/security`}
       title="Security & account access"
       subtitle="Manage authenticator two-factor protection, backup codes, and personal account deletion."
-      render={(actor) => (
-        <SecuritySettingsView
-          email={actor.email}
-          twoFactorEnabled={actor.twoFactorEnabled}
-          isStaff={actor.staffRole !== "none"}
-        />
-      )}
+      render={(actor) => {
+        const companyId = resolveTargetCompanyId(portal, actor)
+        const membership = companyId ? findActiveMembership(actor, companyId) : null
+        return (
+          <SecuritySettingsView
+            email={actor.email}
+            twoFactorEnabled={actor.twoFactorEnabled}
+            isStaff={actor.staffRole !== "none"}
+            activeCompany={
+              membership
+                ? {
+                    id: membership.companyId,
+                    name: membership.companyName,
+                    isAdmin: membership.role === "customer_admin",
+                  }
+                : null
+            }
+          />
+        )
+      }}
     />
   )
 }
