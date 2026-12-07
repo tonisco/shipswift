@@ -1,6 +1,7 @@
 import * as Network from "expo-network"
 
 import { AUTH_BASE_URL, authClient } from "./auth-client"
+import { enqueueOfflineWrite, flushPendingWrites, listPendingWrites } from "./offline-queue"
 
 export interface ApiErrorPayload {
   readonly code: string
@@ -208,6 +209,95 @@ export function leaveMobileCompany(companyId: string): Promise<unknown> {
   })
 }
 
+export function closeMobileCompany(
+  companyId: string,
+  input: {
+    readonly confirmCompanyName: string
+    readonly reason?: string
+    readonly currentPassword?: string
+    readonly totpCode?: string
+  },
+): Promise<unknown> {
+  return apiRequest(`/companies/${companyId}/close`, {
+    method: "POST",
+    body: JSON.stringify({
+      confirmCompanyName: input.confirmCompanyName,
+      ...(input.reason ? { reason: input.reason } : {}),
+      ...(input.currentPassword ? { currentPassword: input.currentPassword } : {}),
+      ...(input.totpCode ? { totpCode: input.totpCode } : {}),
+    }),
+  })
+}
+
+export async function flushPendingMobileWrites() {
+  const online = await isNetworkOnline()
+  if (!online) {
+    const pending = await listPendingWrites()
+    return { processed: 0, succeeded: 0, dropped: 0, remaining: pending.length }
+  }
+  return flushPendingWrites(async (item) => {
+    const normalizedPath = item.path.startsWith("/") ? item.path : `/${item.path}`
+    const url = `${API_BASE_URL}/api/v1${normalizedPath}`
+    const headers = new Headers({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "Idempotency-Key": item.idempotencyKey,
+      "X-Request-Id": item.requestId,
+    })
+    const cookie = await authClient.getCookie()
+    if (cookie) {
+      headers.set("Cookie", cookie)
+    }
+    const response = await fetch(url, {
+      method: item.method,
+      headers,
+      body: item.body,
+      credentials: "omit",
+    })
+    return { status: response.status }
+  })
+}
+
+export async function submitIdempotentMobileWrite<T>(input: {
+  readonly method: "POST" | "PATCH"
+  readonly path: string
+  readonly payload: unknown
+  readonly idempotencyKey?: string
+}): Promise<{ readonly queued: boolean; readonly data: T | null }> {
+  const body = JSON.stringify(input.payload)
+  const idempotencyKey =
+    input.idempotencyKey?.trim() ||
+    `mob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  if (!(await isNetworkOnline())) {
+    await enqueueOfflineWrite({
+      method: input.method,
+      path: input.path,
+      body,
+      idempotencyKey,
+    })
+    return { queued: true, data: null }
+  }
+  try {
+    const data = await apiRequest<T>(input.path, {
+      method: input.method,
+      headers: { "Idempotency-Key": idempotencyKey },
+      body,
+    })
+    return { queued: false, data }
+  } catch (error) {
+    if (!(error instanceof ApiClientError)) {
+      await enqueueOfflineWrite({
+        method: input.method,
+        path: input.path,
+        body,
+        idempotencyKey,
+      })
+      return { queued: true, data: null }
+    }
+    throw error
+  }
+}
+
 export function requestMobileAccountDeletion(input: {
   readonly confirmEmail: string
   readonly reason?: string
@@ -260,6 +350,18 @@ export interface MobileQuote {
     readonly packageCount: number
     readonly grossWeightKg: number
     readonly weightUnit: string
+    readonly lengthCm?: number | null
+    readonly widthCm?: number | null
+    readonly heightCm?: number | null
+    readonly dimensionUnit?: string | null
+  }[]
+  readonly routeLegs?: readonly {
+    readonly id: string
+    readonly sequence: number
+    readonly origin: string
+    readonly destination: string
+    readonly service: string
+    readonly notes: string | null
   }[]
   readonly versions: readonly MobileQuoteVersion[]
   readonly booking: {
