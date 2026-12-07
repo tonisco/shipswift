@@ -1,6 +1,7 @@
+import * as Network from "expo-network"
 import { router, useFocusEffect } from "expo-router"
-import { useCallback, useState } from "react"
-import { ScrollView, StyleSheet, View } from "react-native"
+import { useCallback, useEffect, useState } from "react"
+import { AppState, ScrollView, StyleSheet, View } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
 import { HintRow } from "@/components/hint-row"
@@ -13,12 +14,15 @@ import { BottomTabInset, BrandPalette, MaxContentWidth, Spacing } from "@/consta
 import {
   API_BASE_URL,
   ApiClientError,
+  flushPendingMobileWrites,
   getApiHealth,
   getMobileMe,
   isNetworkOnline,
   type MobileMeResponse,
   switchMobileActiveCompany,
 } from "@/lib/api"
+import { setLastWorkspace } from "@/lib/offline-cache"
+import { listPendingWrites } from "@/lib/offline-queue"
 
 type SessionViewState =
   | { readonly kind: "loading" }
@@ -32,11 +36,14 @@ export default function HomeScreen() {
   const [healthLabel, setHealthLabel] = useState("Not checked")
   const [companySwitchFeedback, setCompanySwitchFeedback] = useState<string | null>(null)
   const [switchingCompanyId, setSwitchingCompanyId] = useState<string | null>(null)
+  const [pendingWritesCount, setPendingWritesCount] = useState(0)
 
   const refreshWorkspace = useCallback(async () => {
     const reachable = await isNetworkOnline()
     setOnline(reachable)
     if (!reachable) {
+      const pending = await listPendingWrites()
+      setPendingWritesCount(pending.length)
       setSessionState({
         kind: "error",
         message: "Device is offline. Reconnect to refresh session.",
@@ -45,7 +52,14 @@ export default function HomeScreen() {
     }
 
     try {
+      await flushPendingMobileWrites()
+      const pendingAfterFlush = await listPendingWrites()
+      setPendingWritesCount(pendingAfterFlush.length)
       const me = await getMobileMe()
+      await setLastWorkspace({
+        userId: me.data.user.id,
+        companyId: me.data.activeCompanyId,
+      })
       setSessionState({ kind: "authenticated", data: me.data })
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
@@ -59,6 +73,25 @@ export default function HomeScreen() {
     }
   }, [])
 
+  useEffect(() => {
+    const appSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void refreshWorkspace()
+      }
+    })
+    const netSub = Network.addNetworkStateListener((netState) => {
+      const reachable = Boolean(netState.isConnected && netState.isInternetReachable !== false)
+      setOnline(reachable)
+      if (reachable) {
+        void refreshWorkspace()
+      }
+    })
+    return () => {
+      appSub.remove()
+      netSub.remove()
+    }
+  }, [refreshWorkspace])
+
   useFocusEffect(
     useCallback(() => {
       let active = true
@@ -68,6 +101,8 @@ export default function HomeScreen() {
         }
         setOnline(reachable)
         if (!reachable) {
+          const pending = await listPendingWrites()
+          if (active) setPendingWritesCount(pending.length)
           setSessionState({
             kind: "error",
             message: "Device is offline. Reconnect to refresh session.",
@@ -75,7 +110,14 @@ export default function HomeScreen() {
           return
         }
         try {
+          await flushPendingMobileWrites()
+          const pendingAfterFlush = await listPendingWrites()
+          if (active) setPendingWritesCount(pendingAfterFlush.length)
           const me = await getMobileMe()
+          await setLastWorkspace({
+            userId: me.data.user.id,
+            companyId: me.data.activeCompanyId,
+          })
           if (active) {
             setSessionState({ kind: "authenticated", data: me.data })
           }
@@ -147,7 +189,17 @@ export default function HomeScreen() {
             <HintRow title="API Host" hint={<ThemedText type="code">{API_BASE_URL}</ThemedText>} />
             <HintRow
               title="Connectivity"
-              hint={<ThemedText type="small">{online ? "Online" : "Offline"}</ThemedText>}
+              hint={
+                <ThemedText type="small">
+                  {online
+                    ? pendingWritesCount > 0
+                      ? `Online (${pendingWritesCount} queued)`
+                      : "Online"
+                    : pendingWritesCount > 0
+                      ? `Offline (${pendingWritesCount} queued)`
+                      : "Offline"}
+                </ThemedText>
+              }
             />
             <HintRow
               title="API Health"

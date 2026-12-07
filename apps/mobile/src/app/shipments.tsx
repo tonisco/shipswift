@@ -1,7 +1,7 @@
+import * as Network from "expo-network"
 import { useFocusEffect, useRouter } from "expo-router"
-import * as SecureStore from "expo-secure-store"
-import { useCallback, useRef, useState } from "react"
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, View } from "react-native"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ActivityIndicator, AppState, FlatList, Pressable, StyleSheet, View } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
 import { ThemedText } from "@/components/themed-text"
@@ -12,12 +12,20 @@ import { Card } from "@/components/ui/card"
 import { BottomTabInset, BrandPalette, MaxContentWidth, Spacing } from "@/constants/theme"
 import {
   ApiClientError,
+  flushPendingMobileWrites,
   getMobileMe,
   getMobileShipmentDetail,
   getMobileShipments,
   isNetworkOnline,
   type MobileShipment,
 } from "@/lib/api"
+import {
+  buildScopedCacheKey,
+  getLastWorkspace,
+  readCachedSnapshot,
+  setLastWorkspace,
+  writeCachedSnapshot,
+} from "@/lib/offline-cache"
 
 type ShipmentsViewState =
   | { readonly kind: "loading" }
@@ -31,41 +39,6 @@ type ShipmentsViewState =
     }
 
 const CACHE_KEY_PREFIX = "shipswift_mobile_shipments_v1_"
-
-async function readCachedShipments(cacheKey: string): Promise<{
-  readonly shipments: readonly MobileShipment[]
-  readonly lastSyncedAt: string
-} | null> {
-  if (Platform.OS === "web") return null
-  try {
-    const raw = await SecureStore.getItemAsync(cacheKey)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as {
-      shipments?: MobileShipment[]
-      lastSyncedAt?: string
-    }
-    if (!Array.isArray(parsed.shipments) || typeof parsed.lastSyncedAt !== "string") return null
-    return { shipments: parsed.shipments, lastSyncedAt: parsed.lastSyncedAt }
-  } catch {
-    return null
-  }
-}
-
-async function writeCachedShipments(
-  cacheKey: string,
-  shipments: readonly MobileShipment[],
-  lastSyncedAt: string,
-): Promise<void> {
-  if (Platform.OS === "web") return
-  try {
-    await SecureStore.setItemAsync(
-      cacheKey,
-      JSON.stringify({ shipments: shipments.slice(0, 20), lastSyncedAt }),
-    )
-  } catch {
-    // Ignore storage quota errors for optional offline cache.
-  }
-}
 
 function formatDateTime(raw: string | null | undefined): string {
   if (!raw) return "Pending"
@@ -110,6 +83,13 @@ export default function ShipmentsScreen() {
       const isCurrent = () => epoch === listEpochRef.current && seq === detailSeqRef.current
       selectedShipmentIdRef.current = shipmentId
       setDetailError(null)
+      if (state.kind === "ready" && state.offline) {
+        const cachedMatch = state.shipments.find((s) => s.id === shipmentId) ?? null
+        if (cachedMatch) {
+          setSelectedShipment(cachedMatch)
+          return
+        }
+      }
       setDetailLoading(true)
       try {
         const { data } = await getMobileShipmentDetail(shipmentId)
@@ -130,7 +110,7 @@ export default function ShipmentsScreen() {
         if (isCurrent()) setDetailLoading(false)
       }
     },
-    [clearSelection],
+    [clearSelection, state],
   )
 
   const refreshShipmentsState = useCallback(async () => {
@@ -146,13 +126,16 @@ export default function ShipmentsScreen() {
       const online = await isNetworkOnline()
       if (!online) {
         const workspace = workspaceRef.current
-        const cacheKey = `${CACHE_KEY_PREFIX}${workspace?.userId ?? "last"}_${workspace?.companyId ?? "default"}`
-        const cached = await readCachedShipments(cacheKey)
+        const pointer = workspace
+          ? { userId: workspace.userId, companyId: workspace.companyId }
+          : await getLastWorkspace()
+        const cacheKey = buildScopedCacheKey(CACHE_KEY_PREFIX, pointer)
+        const cached = await readCachedSnapshot<MobileShipment>(cacheKey)
         if (epoch !== listEpochRef.current) return
         if (cached) {
           setState({
             kind: "ready",
-            shipments: cached.shipments,
+            shipments: cached.items,
             offline: true,
             lastSyncedAt: cached.lastSyncedAt,
           })
@@ -163,6 +146,7 @@ export default function ShipmentsScreen() {
         )
       }
 
+      await flushPendingMobileWrites()
       const { data: me } = await getMobileMe()
       if (epoch !== listEpochRef.current) return
       const previous = workspaceRef.current
@@ -178,12 +162,16 @@ export default function ShipmentsScreen() {
         role: me.user.staffRole,
         companyId: me.activeCompanyId,
       }
+      await setLastWorkspace({ userId: me.user.id, companyId: me.activeCompanyId })
 
       const list = await getMobileShipments({ limit: 25 })
       if (epoch !== listEpochRef.current) return
       const syncedAt = new Date().toISOString()
-      const cacheKey = `${CACHE_KEY_PREFIX}${me.user.id}_${me.activeCompanyId ?? "default"}`
-      await writeCachedShipments(cacheKey, list.data, syncedAt)
+      const cacheKey = buildScopedCacheKey(CACHE_KEY_PREFIX, {
+        userId: me.user.id,
+        companyId: me.activeCompanyId,
+      })
+      await writeCachedSnapshot(cacheKey, list.data, syncedAt)
 
       setState({
         kind: "ready",
@@ -245,6 +233,23 @@ export default function ShipmentsScreen() {
     }
   }, [clearSelection, loadingMore, nextCursor, state])
 
+  useEffect(() => {
+    const appSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void refreshShipmentsState()
+      }
+    })
+    const netSub = Network.addNetworkStateListener((netState) => {
+      if (netState.isConnected && netState.isInternetReachable !== false) {
+        void refreshShipmentsState()
+      }
+    })
+    return () => {
+      appSub.remove()
+      netSub.remove()
+    }
+  }, [refreshShipmentsState])
+
   useFocusEffect(
     useCallback(() => {
       void refreshShipmentsState()
@@ -305,6 +310,16 @@ export default function ShipmentsScreen() {
                   <ThemedText type="small" themeColor="textSecondary">
                     {`Last update: ${formatDateTime(selectedShipment.lastMilestoneAt)}`}
                   </ThemedText>
+                  {selectedShipment.pickups && selectedShipment.pickups.length > 0 ? (
+                    <View style={styles.noteBox}>
+                      <ThemedText type="smallBold">Pickup schedules</ThemedText>
+                      {selectedShipment.pickups.map((pickup) => (
+                        <ThemedText key={pickup.id} type="small" themeColor="textSecondary">
+                          {`${pickup.reference} · ${formatDateTime(pickup.scheduledDate)} · ${pickup.windowLabel} (${pickup.timezone}) · ${pickup.status}`}
+                        </ThemedText>
+                      ))}
+                    </View>
+                  ) : null}
                   {selectedShipment.delivery ? (
                     <View style={styles.noteBox}>
                       <ThemedText type="smallBold">
