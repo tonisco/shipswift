@@ -36,6 +36,22 @@ module.exports = defineConfig([
       "no-console": ["warn", { allow: ["warn", "error"] }],
     },
   },
+  {
+    files: ["src/app/**/*.{ts,tsx}", "src/components/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["better-auth", "better-auth/*", "@better-auth/*"],
+              message: "Better Auth client SDK must stay inside src/lib/auth-client.ts.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   eslintConfigPrettier,
   globalIgnores(["dist/**", ".expo/**", "node_modules/**", "expo-env.d.ts"]),
 ])

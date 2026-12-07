@@ -13,7 +13,10 @@ const restrictedSdks = [
     group: ["react", "react-dom", "react/*"],
     message: "Domain/application layers must not import React.",
   },
-  { group: ["@prisma/*", "prisma"], message: "Prisma must stay inside infrastructure adapters." },
+  {
+    group: ["@prisma/*", "prisma", "@/generated/prisma/*", "**/generated/prisma/**"],
+    message: "Prisma must stay inside infrastructure adapters.",
+  },
   { group: ["pg", "pg-boss"], message: "Database and queue SDKs must stay inside infrastructure." },
   {
     group: ["resend", "stripe", "@aws-sdk/*", "@sentry/*"],
@@ -151,7 +154,7 @@ const eslintConfig = defineConfig([
         {
           patterns: [
             {
-              group: ["@prisma/*", "prisma"],
+              group: ["@prisma/*", "prisma", "@/generated/prisma/*", "**/generated/prisma/**"],
               message: "Use server composition/use cases instead of Prisma in routes or UI.",
             },
             {
@@ -159,8 +162,12 @@ const eslintConfig = defineConfig([
               message: "Use server composition/use cases instead of pg/pg-boss in routes or UI.",
             },
             {
-              group: ["resend", "stripe", "@aws-sdk/*"],
+              group: ["resend", "stripe", "@aws-sdk/*", "@sentry/*"],
               message: "Provider SDKs must only be imported inside infrastructure adapters.",
+            },
+            {
+              group: ["better-auth", "better-auth/*", "@better-auth/*"],
+              message: "Better Auth client SDK must stay inside src/lib/auth-client.ts.",
             },
             {
               group: ["@/server/modules/*/infrastructure/*", "@/server/infrastructure/*"],
