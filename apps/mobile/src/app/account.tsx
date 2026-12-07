@@ -1,9 +1,11 @@
+import * as Network from "expo-network"
 import { useLocalSearchParams } from "expo-router"
-import { useEffect, useState } from "react"
-import { ScrollView, StyleSheet, View } from "react-native"
+import { useCallback, useEffect, useState } from "react"
+import { AppState, ScrollView, StyleSheet, View } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
 import {
+  type CloseCompanyValues,
   type DeleteAccountValues,
   type EnableTwoFactorValues,
   ForgotPasswordForm,
@@ -25,6 +27,7 @@ import {
   type TransferAdminValues,
   TwoFactorSetupForm,
   TwoFactorVerifyForm,
+  VerifyEmailPanel,
 } from "@/components/account-forms"
 import { ThemedText } from "@/components/themed-text"
 import { ThemedView } from "@/components/themed-view"
@@ -35,8 +38,10 @@ import { BottomTabInset, MaxContentWidth, Spacing } from "@/constants/theme"
 import {
   acceptMobileInvitation,
   ApiClientError,
+  closeMobileCompany,
   createMobileCompany,
   declineMobileInvitation,
+  flushPendingMobileWrites,
   getMobileCompanyMembers,
   getMobileMe,
   leaveMobileCompany,
@@ -51,6 +56,7 @@ import { authClient } from "@/lib/auth-client"
 type AccountPanel =
   | "signin"
   | "signup"
+  | "verify_email"
   | "forgot"
   | "reset_password"
   | "twofactor_setup"
@@ -61,25 +67,56 @@ type AccountPanel =
   | "invitation"
   | "security"
 
+function singleParam(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  return typeof raw === "string" ? raw.trim() : ""
+}
+
 export default function AccountScreen() {
-  const params = useLocalSearchParams<{ token?: string | string[] }>()
-  const rawTokenParam = Array.isArray(params.token) ? params.token[0] : params.token
-  const tokenParam = typeof rawTokenParam === "string" ? rawTokenParam.trim() : ""
-  const [lastSeenTokenParam, setLastSeenTokenParam] = useState(tokenParam)
+  const params = useLocalSearchParams<{
+    token?: string | string[]
+    verifyToken?: string | string[]
+    invite?: string | string[]
+    error?: string | string[]
+    error_description?: string | string[]
+  }>()
+  const tokenParam = singleParam(params.token)
+  const verifyTokenParam = singleParam(params.verifyToken)
+  const inviteParam = singleParam(params.invite)
+  const deepLinkErrorParam = singleParam(params.error_description) || singleParam(params.error)
+  const deepLinkSignature = `${tokenParam}|${verifyTokenParam}|${inviteParam}|${deepLinkErrorParam}`
+  const [lastSeenDeepLinkSignature, setLastSeenDeepLinkSignature] = useState(deepLinkSignature)
   const [panel, setPanel] = useState<AccountPanel>(
-    tokenParam.length > 0 ? "reset_password" : "signin",
+    tokenParam.length > 0
+      ? "reset_password"
+      : verifyTokenParam.length > 0
+        ? "verify_email"
+        : inviteParam.length > 0
+          ? "invitation"
+          : "signin",
   )
   const [me, setMe] = useState<MobileMeResponse["data"] | null>(null)
   const [members, setMembers] = useState<readonly MobileCompanyMember[]>([])
   const [totpUri, setTotpUri] = useState<string | null>(null)
   const [backupCodes, setBackupCodes] = useState<string[]>([])
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(
+    deepLinkErrorParam.length > 0 ? deepLinkErrorParam : null,
+  )
   const [busy, setBusy] = useState(false)
 
-  if (tokenParam.length > 0 && tokenParam !== lastSeenTokenParam) {
-    setLastSeenTokenParam(tokenParam)
-    setPanel("reset_password")
+  if (deepLinkSignature !== lastSeenDeepLinkSignature) {
+    setLastSeenDeepLinkSignature(deepLinkSignature)
+    if (deepLinkErrorParam.length > 0) {
+      setErrorMessage(deepLinkErrorParam)
+    }
+    if (tokenParam.length > 0) {
+      setPanel("reset_password")
+    } else if (verifyTokenParam.length > 0) {
+      setPanel("verify_email")
+    } else if (inviteParam.length > 0) {
+      setPanel("invitation")
+    }
   }
 
   async function loadCompanyMembers(data: MobileMeResponse["data"]) {
@@ -95,11 +132,13 @@ export default function AccountScreen() {
     }
   }
 
-  async function syncSession() {
+  const syncSession = useCallback(async () => {
     try {
       const res = await getMobileMe()
       setMe(res.data)
-      if (res.data.assurance.requiresTwoFactorEnrollment) {
+      if (!res.data.user.emailVerified) {
+        setPanel("verify_email")
+      } else if (res.data.assurance.requiresTwoFactorEnrollment) {
         setPanel("twofactor_setup")
       } else if (res.data.assurance.requiresTwoFactorChallenge) {
         setPanel("twofactor_verify")
@@ -109,14 +148,46 @@ export default function AccountScreen() {
         await loadCompanyMembers(res.data)
         setPanel("security")
       }
-    } catch {
+    } catch (err) {
       setMe(null)
       setMembers([])
+      if (err instanceof ApiClientError && err.status === 401) {
+        setErrorMessage("Your session expired. Sign in again to continue.")
+        if (!tokenParam && !inviteParam && !verifyTokenParam) {
+          setPanel("signin")
+        }
+      }
     }
-  }
+  }, [inviteParam, tokenParam, verifyTokenParam])
 
   useEffect(() => {
-    if (tokenParam.length > 0) {
+    if (!verifyTokenParam) {
+      return
+    }
+    let active = true
+    void authClient
+      .verifyEmail({ query: { token: verifyTokenParam } })
+      .then(async (res) => {
+        if (!active) return
+        if (res.error) {
+          setErrorMessage(res.error.message ?? "Email verification failed.")
+          return
+        }
+        setStatusMessage("Email verified. Continuing workspace setup.")
+        await syncSession()
+      })
+      .catch(() => {
+        if (active) {
+          setErrorMessage("Unable to verify email link.")
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [syncSession, verifyTokenParam])
+
+  useEffect(() => {
+    if (tokenParam.length > 0 || verifyTokenParam.length > 0) {
       return
     }
     let active = true
@@ -126,10 +197,14 @@ export default function AccountScreen() {
           return
         }
         setMe(res.data)
-        if (res.data.assurance.requiresTwoFactorEnrollment) {
+        if (!res.data.user.emailVerified) {
+          setPanel("verify_email")
+        } else if (res.data.assurance.requiresTwoFactorEnrollment) {
           setPanel("twofactor_setup")
         } else if (res.data.assurance.requiresTwoFactorChallenge) {
           setPanel("twofactor_verify")
+        } else if (inviteParam.length > 0) {
+          setPanel("invitation")
         } else if (res.data.memberships.length === 0 && res.data.user.staffRole === "none") {
           setPanel("onboarding")
         } else {
@@ -139,16 +214,36 @@ export default function AccountScreen() {
           }
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (active) {
           setMe(null)
           setMembers([])
+          if (err instanceof ApiClientError && err.status === 401) {
+            setErrorMessage("Your session expired. Sign in again to continue.")
+          }
         }
       })
     return () => {
       active = false
     }
-  }, [tokenParam])
+  }, [inviteParam, tokenParam, verifyTokenParam])
+
+  useEffect(() => {
+    const appSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void flushPendingMobileWrites().then(() => syncSession())
+      }
+    })
+    const netSub = Network.addNetworkStateListener((netState) => {
+      if (netState.isConnected && netState.isInternetReachable !== false) {
+        void flushPendingMobileWrites().then(() => syncSession())
+      }
+    })
+    return () => {
+      appSub.remove()
+      netSub.remove()
+    }
+  }, [syncSession])
 
   function clearMessages() {
     setStatusMessage(null)
@@ -338,7 +433,7 @@ export default function AccountScreen() {
         currentPassword: values.currentPassword || undefined,
         totpCode: values.totpCode?.trim() || undefined,
       })
-      await authClient.signOut()
+      await authClient.signOut().catch(() => {})
       setMe(null)
       setMembers([])
       setPanel("signin")
@@ -347,6 +442,97 @@ export default function AccountScreen() {
     } catch (err) {
       setErrorMessage(err instanceof ApiClientError ? err.message : "Deletion blocked or failed.")
       return false
+    }
+  }
+
+  async function handleCloseActiveCompany(values: CloseCompanyValues): Promise<boolean> {
+    if (!me?.activeCompanyId) {
+      setErrorMessage("Select an active company before closing it.")
+      return false
+    }
+    clearMessages()
+    try {
+      await closeMobileCompany(me.activeCompanyId, {
+        confirmCompanyName: values.confirmCompanyName.trim(),
+        ...(values.reason?.trim() ? { reason: values.reason.trim() } : {}),
+        ...(values.currentPassword ? { currentPassword: values.currentPassword } : {}),
+        ...(values.totpCode?.trim() ? { totpCode: values.totpCode.trim() } : {}),
+      })
+      setStatusMessage("Company workspace closed.")
+      await syncSession()
+      return true
+    } catch (err) {
+      setErrorMessage(err instanceof ApiClientError ? err.message : "Unable to close company.")
+      return false
+    }
+  }
+
+  async function handleSendVerificationEmail(email: string) {
+    clearMessages()
+    setBusy(true)
+    try {
+      const res = await authClient.sendVerificationEmail({
+        email,
+        callbackURL: "shipswift://account",
+      })
+      if (res.error) {
+        setErrorMessage(res.error.message ?? "Unable to resend verification email.")
+        return
+      }
+      setStatusMessage("Verification email sent. Check your inbox for the confirmation link.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRegenerateBackupCodes(password: string) {
+    clearMessages()
+    setBusy(true)
+    try {
+      const res = await authClient.twoFactor.generateBackupCodes({ password })
+      if (res.error) {
+        setErrorMessage(res.error.message ?? "Unable to regenerate backup codes.")
+        return
+      }
+      const payload = res.data as { backupCodes?: string[] } | null
+      setBackupCodes(payload?.backupCodes ?? [])
+      setPanel("backup_codes")
+      setStatusMessage("New backup recovery codes generated. Save them offline.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleDisableTwoFactor(password: string) {
+    clearMessages()
+    setBusy(true)
+    try {
+      const res = await authClient.twoFactor.disable({ password })
+      if (res.error) {
+        setErrorMessage(res.error.message ?? "Unable to disable 2FA.")
+        return
+      }
+      setTotpUri(null)
+      setBackupCodes([])
+      setStatusMessage("Two-factor authentication disabled.")
+      await syncSession()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRevokeOtherSessions() {
+    clearMessages()
+    setBusy(true)
+    try {
+      const res = await authClient.revokeOtherSessions()
+      if (res.error) {
+        setErrorMessage(res.error.message ?? "Unable to revoke other sessions.")
+        return
+      }
+      setStatusMessage("Signed out of all other devices.")
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -382,7 +568,7 @@ export default function AccountScreen() {
   }
 
   async function handleSignOut() {
-    await authClient.signOut()
+    await authClient.signOut().catch(() => {})
     setMe(null)
     setMembers([])
     setPanel("signin")
@@ -403,6 +589,7 @@ export default function AccountScreen() {
               [
                 ["signin", "Sign In"],
                 ["signup", "Sign Up"],
+                ["verify_email", "Verify Email"],
                 ["forgot", "Reset"],
                 ["reset_password", "New Pass"],
                 ["twofactor_setup", "2FA Setup"],
@@ -444,6 +631,16 @@ export default function AccountScreen() {
           ) : null}
 
           {panel === "signup" ? <SignUpForm onSubmit={handleSignUp} /> : null}
+
+          {panel === "verify_email" ? (
+            <VerifyEmailPanel
+              email={me?.user.email ?? null}
+              emailVerified={Boolean(me?.user.emailVerified)}
+              busy={busy}
+              onResend={handleSendVerificationEmail}
+              onRefresh={syncSession}
+            />
+          ) : null}
 
           {panel === "forgot" ? (
             <ForgotPasswordForm
@@ -497,6 +694,8 @@ export default function AccountScreen() {
 
           {panel === "invitation" ? (
             <InvitationForm
+              key={inviteParam || "manual"}
+              initialToken={inviteParam}
               onAccept={(values) => handleInvitation("accept", values)}
               onDecline={(values) => handleInvitation("decline", values)}
             />
@@ -509,7 +708,11 @@ export default function AccountScreen() {
               busy={busy}
               onSwitchCompany={handleSwitchActiveCompany}
               onLeaveCompany={handleLeaveActiveCompany}
+              onCloseCompany={handleCloseActiveCompany}
               onTransferAdmin={handleTransferAdmin}
+              onRegenerateBackupCodes={handleRegenerateBackupCodes}
+              onDisableTwoFactor={handleDisableTwoFactor}
+              onRevokeOtherSessions={handleRevokeOtherSessions}
               onDeleteAccount={handleDeleteAccount}
               onSignOut={handleSignOut}
             />

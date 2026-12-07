@@ -87,6 +87,33 @@ const deleteAccountSchema = z.object({
     .optional(),
 })
 
+const closeCompanySchema = z.object({
+  confirmCompanyName: z.string().trim().min(2, "Enter the active company name to confirm closure."),
+  reason: z.string().trim().max(500).optional(),
+  currentPassword: z.string().optional(),
+  totpCode: z
+    .string()
+    .trim()
+    .refine(
+      (value) => value.length === 0 || /^\d{6}$/.test(value),
+      "Enter a 6-digit authenticator code.",
+    )
+    .optional(),
+})
+
+export function extractTotpSecret(totpUri: string | null): string | null {
+  if (!totpUri) return null
+  try {
+    const parsed = new URL(totpUri)
+    const secret = parsed.searchParams.get("secret")
+    if (secret && secret.trim().length > 0) return secret.trim()
+  } catch {
+    // Fallback below if custom URI parsing fails in older JS engines.
+  }
+  const match = /[?&]secret=([^&]+)/i.exec(totpUri)
+  return match?.[1] ? decodeURIComponent(match[1]) : null
+}
+
 export type SignInValues = z.infer<typeof signInSchema>
 export type SignUpValues = z.infer<typeof signUpSchema>
 export type ForgotPasswordValues = z.infer<typeof forgotPasswordSchema>
@@ -98,6 +125,7 @@ export type OnboardingCompanyValues = z.infer<typeof onboardingCompanySchema>
 export type InvitationValues = z.infer<typeof invitationSchema>
 export type TransferAdminValues = z.infer<typeof transferAdminSchema>
 export type DeleteAccountValues = z.infer<typeof deleteAccountSchema>
+export type CloseCompanyValues = z.infer<typeof closeCompanySchema>
 
 export function SignInForm({
   onSubmit,
@@ -326,7 +354,15 @@ export function TwoFactorSetupForm({
       />
       {totpUri ? (
         <View style={styles.secretBox}>
-          <ThemedText type="smallBold">Authenticator URI / Manual Key</ThemedText>
+          {extractTotpSecret(totpUri) ? (
+            <>
+              <ThemedText type="smallBold">Manual setup key</ThemedText>
+              <ThemedText type="code" selectable>
+                {extractTotpSecret(totpUri)}
+              </ThemedText>
+            </>
+          ) : null}
+          <ThemedText type="smallBold">Authenticator URI</ThemedText>
           <ThemedText type="code" selectable>
             {totpUri}
           </ThemedText>
@@ -458,10 +494,57 @@ export function OnboardingCompanyForm({
   )
 }
 
+export function VerifyEmailPanel({
+  email,
+  emailVerified,
+  busy,
+  onResend,
+  onRefresh,
+}: {
+  readonly email: string | null
+  readonly emailVerified: boolean
+  readonly busy: boolean
+  readonly onResend: (email: string) => Promise<void>
+  readonly onRefresh: () => Promise<void>
+}) {
+  return (
+    <Card style={styles.card}>
+      <ThemedText type="subtitle">Verify your email</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        {emailVerified
+          ? "Your email address is verified."
+          : "Confirm your email address using the verification link sent to your inbox before accessing company workspaces."}
+      </ThemedText>
+      {email ? (
+        <>
+          <ThemedText type="code">{email}</ThemedText>
+          <Button
+            label={busy ? "Sending..." : "Resend verification email"}
+            disabled={busy}
+            onPress={() => void onResend(email)}
+          />
+        </>
+      ) : (
+        <ThemedText type="small" themeColor="textSecondary">
+          Sign in on the Sign In tab first so we know which account email to verify.
+        </ThemedText>
+      )}
+      <Button
+        label="I've verified my email"
+        variant="outline"
+        disabled={busy}
+        onPress={() => void onRefresh()}
+      />
+    </Card>
+  )
+}
+
 export function InvitationForm({
+  initialToken = "",
   onAccept,
   onDecline,
 }: {
+  readonly initialToken?: string
   readonly onAccept: (values: InvitationValues) => Promise<boolean>
   readonly onDecline: (values: InvitationValues) => Promise<boolean>
 }) {
@@ -473,7 +556,7 @@ export function InvitationForm({
     formState: { isSubmitting },
   } = useForm<InvitationValues>({
     resolver: zodResolver(invitationSchema),
-    defaultValues: { token: "" },
+    defaultValues: { token: initialToken },
   })
 
   async function runAction(action: "accept" | "decline", values: InvitationValues) {
@@ -588,6 +671,69 @@ function TransferAdminForm({
   )
 }
 
+function CloseCompanyForm({
+  companyName,
+  onSubmit,
+}: {
+  readonly companyName: string
+  readonly onSubmit: (values: CloseCompanyValues) => Promise<boolean>
+}) {
+  const {
+    control,
+    handleSubmit,
+    reset,
+    formState: { isSubmitting },
+  } = useForm<CloseCompanyValues>({
+    resolver: zodResolver(closeCompanySchema),
+    defaultValues: {
+      confirmCompanyName: "",
+      reason: "",
+      currentPassword: "",
+      totpCode: "",
+    },
+  })
+
+  async function submitClose(values: CloseCompanyValues) {
+    const succeeded = await onSubmit(values)
+    if (succeeded) {
+      reset({ confirmCompanyName: "", reason: "", currentPassword: "", totpCode: "" })
+    }
+  }
+
+  return (
+    <View style={styles.secretBox}>
+      <ThemedText type="smallBold">Close sole-admin company workspace</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        As the sole administrator, you can close {companyName} after verifying your step-up factor.
+      </ThemedText>
+      <FormTextField
+        control={control}
+        name="confirmCompanyName"
+        placeholder={`Type "${companyName}" to confirm`}
+      />
+      <FormTextField control={control} name="reason" placeholder="Closure reason (optional)" />
+      <FormTextField
+        control={control}
+        name="currentPassword"
+        placeholder="Current password (if password account)"
+        secureTextEntry
+      />
+      <FormTextField
+        control={control}
+        name="totpCode"
+        placeholder="Or 6-digit authenticator code (if 2FA enabled)"
+        keyboardType="number-pad"
+      />
+      <Button
+        label={isSubmitting ? "Closing company..." : "Close company workspace"}
+        variant="outline"
+        disabled={isSubmitting}
+        onPress={() => void handleSubmit(submitClose)()}
+      />
+    </View>
+  )
+}
+
 function DeleteAccountForm({
   onSubmit,
 }: {
@@ -652,7 +798,11 @@ export function SecurityActionsPanel({
   busy,
   onSwitchCompany,
   onLeaveCompany,
+  onCloseCompany,
   onTransferAdmin,
+  onRegenerateBackupCodes,
+  onDisableTwoFactor,
+  onRevokeOtherSessions,
   onDeleteAccount,
   onSignOut,
 }: {
@@ -661,11 +811,20 @@ export function SecurityActionsPanel({
   readonly busy: boolean
   readonly onSwitchCompany: (companyId: string, companyName: string) => Promise<void>
   readonly onLeaveCompany: () => Promise<void>
+  readonly onCloseCompany: (values: CloseCompanyValues) => Promise<boolean>
   readonly onTransferAdmin: (values: TransferAdminValues) => Promise<boolean>
+  readonly onRegenerateBackupCodes: (password: string) => Promise<void>
+  readonly onDisableTwoFactor: (password: string) => Promise<void>
+  readonly onRevokeOtherSessions: () => Promise<void>
   readonly onDeleteAccount: (values: DeleteAccountValues) => Promise<boolean>
   readonly onSignOut: () => Promise<void>
 }) {
   const transferCandidates = me ? members.filter((member) => member.userId !== me.user.id) : []
+  const twoFactorManageForm = useForm<EnableTwoFactorValues>({
+    resolver: zodResolver(enableTwoFactorSchema),
+    defaultValues: { password: "" },
+  })
+  const activeMembership = me?.memberships.find((m) => m.companyId === me.activeCompanyId) ?? null
 
   return (
     <Card style={styles.card}>
@@ -675,6 +834,41 @@ export function SecurityActionsPanel({
           Signed in as {me.user.email}
         </ThemedText>
       ) : null}
+      {me?.user.twoFactorEnabled ? (
+        <View style={styles.secretBox}>
+          <ThemedText type="smallBold">Two-factor management</ThemedText>
+          <FormTextField
+            control={twoFactorManageForm.control}
+            name="password"
+            placeholder="Password (required for password accounts)"
+            secureTextEntry
+          />
+          <View style={styles.chipRow}>
+            <Button
+              label="Regenerate backup codes"
+              variant="outline"
+              disabled={busy}
+              onPress={() =>
+                void onRegenerateBackupCodes(twoFactorManageForm.getValues("password"))
+              }
+            />
+            {!me.assurance.requiredByPolicy ? (
+              <Button
+                label="Disable 2FA"
+                variant="outline"
+                disabled={busy}
+                onPress={() => void onDisableTwoFactor(twoFactorManageForm.getValues("password"))}
+              />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+      <Button
+        label="Sign out all other devices"
+        variant="outline"
+        disabled={busy || !me}
+        onPress={() => void onRevokeOtherSessions()}
+      />
       {me && me.memberships.length > 0 ? (
         <View style={styles.secretBox}>
           <ThemedText type="smallBold">Active company workspace</ThemedText>
@@ -708,12 +902,13 @@ export function SecurityActionsPanel({
             candidates={transferCandidates}
             onSubmit={onTransferAdmin}
           />
-        ) : (
-          <ThemedText type="small" themeColor="textSecondary">
-            You are the sole administrator of the active company. Invite a teammate in web Team
-            settings to transfer administrator ownership before leaving or deleting your account.
-          </ThemedText>
-        )
+        ) : activeMembership ? (
+          <CloseCompanyForm
+            key={activeMembership.companyId}
+            companyName={activeMembership.companyName}
+            onSubmit={onCloseCompany}
+          />
+        ) : null
       ) : null}
 
       <DeleteAccountForm onSubmit={onDeleteAccount} />
