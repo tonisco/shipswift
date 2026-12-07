@@ -5,8 +5,10 @@ import { StaffCustomerDetailEditor } from "@/components/staff-views"
 import { WorkspaceShell } from "@/components/workspace-shell"
 import { requirePortalActor } from "@/server/auth/portal-guard"
 import { createIdentityRepo } from "@/server/composition/identity"
+import { createQuotesRepo } from "@/server/composition/quotes"
 import { getCustomerDetailForStaff } from "@/server/modules/identity/application/use-cases"
 import { AuthorizationError, NotFoundError } from "@/server/modules/identity/domain/errors"
+import { listQuotesForActor } from "@/server/modules/quotes/application/use-cases"
 
 async function AdminCustomerDetailInner({
   params,
@@ -25,8 +27,12 @@ async function AdminCustomerDetailInner({
   })
 
   let detail
+  let quotesPage
   try {
-    detail = await getCustomerDetailForStaff(createIdentityRepo(), actor, companyId)
+    ;[detail, quotesPage] = await Promise.all([
+      getCustomerDetailForStaff(createIdentityRepo(), actor, companyId),
+      listQuotesForActor(createQuotesRepo(), actor, { companyId, limit: 10 }),
+    ])
   } catch (error) {
     if (error instanceof AuthorizationError) {
       redirect("/access-denied")
@@ -56,6 +62,7 @@ async function AdminCustomerDetailInner({
         company={detail.company}
         billingProfile={detail.billingProfile}
         members={detail.members}
+        quotes={quotesPage.items}
         canEditCustomer={actor.staffRole === "operations"}
       />
     </WorkspaceShell>
@@ -70,7 +77,7 @@ export default function AdminCustomerDetailPage({
   return (
     <Suspense
       fallback={
-        <div className="bg-surface flex min-h-screen items-center justify-center text-sm font-medium text-muted-foreground">
+        <div className="flex min-h-screen items-center justify-center bg-surface text-sm font-medium text-muted-foreground">
           Loading customer profile...
         </div>
       }

@@ -7,13 +7,16 @@ import { type FormEvent, useState } from "react"
 
 import { SERVICE_MODES } from "@/contracts/common"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
+import type { FailedOutboxJobView } from "@/server/jobs/ports"
 import type { PublicInquiryRecord } from "@/server/modules/communications/domain/email"
 import type {
   AuditEntryDetail,
   BillingProfileDetail,
   CompanyDetail,
   CompanyMemberDetail,
+  DeletionRequestDetail,
 } from "@/server/modules/identity/application/ports"
+import type { QuoteRequestView } from "@/server/modules/quotes/domain/quote"
 
 export function StaffCustomersDirectory({
   customers,
@@ -73,11 +76,13 @@ export function StaffCustomerDetailEditor({
   company,
   billingProfile,
   members,
+  quotes = [],
   canEditCustomer,
 }: {
   readonly company: CompanyDetail
   readonly billingProfile: BillingProfileDetail | null
   readonly members: readonly CompanyMemberDetail[]
+  readonly quotes?: readonly QuoteRequestView[]
   readonly canEditCustomer: boolean
 }) {
   const router = useRouter()
@@ -117,13 +122,13 @@ export function StaffCustomerDetailEditor({
           className="space-y-4 rounded-xl border border-border bg-white p-6"
         >
           <h2 className="text-base font-bold text-navy">Operational customer profile</h2>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Default service
             <select
               disabled={!canEditCustomer}
               value={defaultService}
               onChange={(event) => setDefaultService(event.target.value)}
-              className="disabled:bg-surface mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
+              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
             >
               {SERVICE_MODES.map((mode) => (
                 <option key={mode} value={mode}>
@@ -132,32 +137,32 @@ export function StaffCustomerDetailEditor({
               ))}
             </select>
           </label>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Primary lane
             <input
               disabled={!canEditCustomer}
               value={defaultLane}
               onChange={(event) => setDefaultLane(event.target.value)}
-              className="disabled:bg-surface mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
+              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
             />
           </label>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Primary contact email
             <input
               disabled={!canEditCustomer}
               type="email"
               value={primaryEmail}
               onChange={(event) => setPrimaryEmail(event.target.value)}
-              className="disabled:bg-surface mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
+              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
             />
           </label>
-          <label className="text-ink block text-xs font-bold">
+          <label className="block text-xs font-bold text-ink">
             Phone
             <input
               disabled={!canEditCustomer}
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
-              className="disabled:bg-surface mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
+              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
             />
           </label>
           {status ? (
@@ -186,15 +191,15 @@ export function StaffCustomerDetailEditor({
             <dl className="space-y-2 border-b border-border pb-4">
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">Billing entity</dt>
-                <dd className="text-ink font-bold">{billingProfile.billingName}</dd>
+                <dd className="font-bold text-ink">{billingProfile.billingName}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">Billing email</dt>
-                <dd className="text-ink font-bold">{billingProfile.billingEmail}</dd>
+                <dd className="font-bold text-ink">{billingProfile.billingEmail}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">Currency</dt>
-                <dd className="text-ink font-bold">{billingProfile.currency}</dd>
+                <dd className="font-bold text-ink">{billingProfile.currency}</dd>
               </div>
             </dl>
           ) : null}
@@ -216,6 +221,43 @@ export function StaffCustomerDetailEditor({
           </div>
         </div>
       </div>
+
+      <div className="rounded-xl border border-border bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-bold text-navy">Customer quotes</h2>
+          <Link
+            href={`/admin/quotes?companyId=${company.id}`}
+            className="text-xs font-bold text-orange-text hover:underline"
+          >
+            View all quotes for {company.name} →
+          </Link>
+        </div>
+        {quotes.length === 0 ? (
+          <p className="mt-3 text-xs text-muted-foreground">
+            No quote requests recorded for this company yet.
+          </p>
+        ) : (
+          <div className="mt-3 divide-y divide-border text-xs">
+            {quotes.map((quote) => (
+              <Link
+                key={quote.id}
+                href={`/admin/quotes/${quote.id}`}
+                className="flex flex-wrap items-center justify-between gap-3 py-2.5 hover:bg-slate-50"
+              >
+                <div>
+                  <span className="font-bold text-navy">{quote.reference}</span>{" "}
+                  <span className="text-muted-foreground">
+                    · {quote.origin} → {quote.destination} ({quote.service})
+                  </span>
+                </div>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-navy capitalize">
+                  {quote.status.replace("_", " ")}
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -223,18 +265,28 @@ export function StaffCustomerDetailEditor({
 export function StaffInquiriesAndActivity({
   inquiries: initialInquiries,
   auditLogs,
+  failedJobs: initialFailedJobs = [],
+  deletionRequests: initialDeletionRequests = [],
   canResolveInquiries,
+  canManageOpsQueues = false,
 }: {
   readonly inquiries: readonly PublicInquiryRecord[]
   readonly auditLogs: readonly AuditEntryDetail[]
+  readonly failedJobs?: readonly FailedOutboxJobView[]
+  readonly deletionRequests?: readonly DeletionRequestDetail[]
   readonly canResolveInquiries: boolean
+  readonly canManageOpsQueues?: boolean
 }) {
   const router = useRouter()
   const [inquiries, setInquiries] = useState(initialInquiries)
+  const [failedJobs, setFailedJobs] = useState(initialFailedJobs)
+  const [deletionRequests, setDeletionRequests] = useState(initialDeletionRequests)
   const [error, setError] = useState<string | null>(null)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
   async function markResolved(inquiryId: string) {
     setError(null)
+    setStatusMessage(null)
     try {
       const updated = await webApiFetch<PublicInquiryRecord>(`/inquiries/${inquiryId}`, {
         method: "PATCH",
@@ -247,8 +299,50 @@ export function StaffInquiriesAndActivity({
     }
   }
 
+  async function replayFailedJob(jobId: string) {
+    setError(null)
+    setStatusMessage(null)
+    try {
+      await webApiFetch(`/jobs/failed/${jobId}/replay`, { method: "POST" })
+      setFailedJobs((current) => current.filter((job) => job.id !== jobId))
+      setStatusMessage("Background job queued for replay.")
+      router.refresh()
+    } catch (err) {
+      setError(err instanceof WebApiError ? err.message : "Unable to replay background job.")
+    }
+  }
+
+  async function completeDeletionRequest(requestId: string) {
+    setError(null)
+    setStatusMessage(null)
+    try {
+      const updated = await webApiFetch<DeletionRequestDetail>(`/deletion-requests/${requestId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: "completed",
+          resolutionNotes: "Verified and completed by ShipSwift operations.",
+        }),
+      })
+      setDeletionRequests((current) =>
+        current.map((item) => (item.id === requestId ? updated : item)),
+      )
+      setStatusMessage("Deletion request marked completed.")
+      router.refresh()
+    } catch (err) {
+      setError(err instanceof WebApiError ? err.message : "Unable to update deletion request.")
+    }
+  }
+
   return (
     <div className="space-y-8">
+      {statusMessage ? (
+        <p
+          role="status"
+          className="rounded-md bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-900"
+        >
+          {statusMessage}
+        </p>
+      ) : null}
       {error ? (
         <p
           role="alert"
@@ -256,6 +350,82 @@ export function StaffInquiriesAndActivity({
         >
           {error}
         </p>
+      ) : null}
+
+      {canManageOpsQueues ? (
+        <section className="overflow-hidden rounded-xl border border-border bg-white">
+          <div className="border-b border-border px-6 py-4">
+            <h2 className="text-base font-bold text-navy">Failed background jobs</h2>
+          </div>
+          {failedJobs.length === 0 ? (
+            <p className="p-6 text-xs text-muted-foreground">No failed outbox jobs in queue.</p>
+          ) : (
+            <div className="divide-y divide-border text-xs">
+              {failedJobs.map((job) => (
+                <div
+                  key={job.id}
+                  className="flex flex-wrap items-start justify-between gap-4 px-6 py-4"
+                >
+                  <div className="max-w-2xl space-y-1">
+                    <div className="font-mono font-bold text-navy">{job.eventType}</div>
+                    <div className="text-muted-foreground">
+                      {job.aggregateType} · {job.aggregateId} · Failures: {job.failedAttempts}
+                    </div>
+                    {job.lastError ? <p className="text-destructive">{job.lastError}</p> : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void replayFailedJob(job.id)}
+                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                  >
+                    Retry job
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {canManageOpsQueues ? (
+        <section className="overflow-hidden rounded-xl border border-border bg-white">
+          <div className="border-b border-border px-6 py-4">
+            <h2 className="text-base font-bold text-navy">Account deletion requests</h2>
+          </div>
+          {deletionRequests.length === 0 ? (
+            <p className="p-6 text-xs text-muted-foreground">
+              No account deletion requests recorded.
+            </p>
+          ) : (
+            <div className="divide-y divide-border text-xs">
+              {deletionRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-start justify-between gap-4 px-6 py-4"
+                >
+                  <div className="max-w-2xl space-y-1">
+                    <div className="font-bold text-navy">
+                      {req.email} · {req.status}
+                    </div>
+                    <div className="text-muted-foreground">
+                      Source: {req.source} · {new Date(req.createdAt).toLocaleString()}
+                    </div>
+                    <p className="text-ink">{req.retainedSummary}</p>
+                  </div>
+                  {req.status !== "completed" ? (
+                    <button
+                      type="button"
+                      onClick={() => void completeDeletionRequest(req.id)}
+                      className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                    >
+                      Mark completed
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       ) : null}
 
       <section className="overflow-hidden rounded-xl border border-border bg-white">
@@ -294,6 +464,82 @@ export function StaffInquiriesAndActivity({
           </div>
         )}
       </section>
+
+      {canManageOpsQueues ? (
+        <section className="overflow-hidden rounded-xl border border-border bg-white">
+          <div className="border-b border-border px-6 py-4">
+            <h2 className="text-base font-bold text-navy">Failed background jobs</h2>
+          </div>
+          {failedJobs.length === 0 ? (
+            <p className="p-6 text-xs text-muted-foreground">No failed outbox jobs in queue.</p>
+          ) : (
+            <div className="divide-y divide-border text-xs">
+              {failedJobs.map((job) => (
+                <div
+                  key={job.id}
+                  className="flex flex-wrap items-start justify-between gap-4 px-6 py-4"
+                >
+                  <div className="max-w-2xl space-y-1">
+                    <div className="font-mono font-bold text-navy">{job.eventType}</div>
+                    <div className="text-muted-foreground">
+                      {job.aggregateType} · {job.aggregateId} · Failures: {job.failedAttempts}
+                    </div>
+                    {job.lastError ? <p className="text-destructive">{job.lastError}</p> : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void replayFailedJob(job.id)}
+                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                  >
+                    Retry job
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {canManageOpsQueues ? (
+        <section className="overflow-hidden rounded-xl border border-border bg-white">
+          <div className="border-b border-border px-6 py-4">
+            <h2 className="text-base font-bold text-navy">Account deletion requests</h2>
+          </div>
+          {deletionRequests.length === 0 ? (
+            <p className="p-6 text-xs text-muted-foreground">
+              No account deletion requests recorded.
+            </p>
+          ) : (
+            <div className="divide-y divide-border text-xs">
+              {deletionRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-start justify-between gap-4 px-6 py-4"
+                >
+                  <div className="max-w-2xl space-y-1">
+                    <div className="font-bold text-navy">
+                      {req.email} · {req.status}
+                    </div>
+                    <div className="text-muted-foreground">
+                      Source: {req.source} · {new Date(req.createdAt).toLocaleString()}
+                    </div>
+                    <p className="text-ink">{req.retainedSummary}</p>
+                  </div>
+                  {req.status !== "completed" ? (
+                    <button
+                      type="button"
+                      onClick={() => void completeDeletionRequest(req.id)}
+                      className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                    >
+                      Mark completed
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       <section className="overflow-hidden rounded-xl border border-border bg-white">
         <div className="border-b border-border px-6 py-4">
