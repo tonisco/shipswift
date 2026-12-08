@@ -89,9 +89,8 @@ export function getOrRefreshAppleClientSecret(input: {
   readonly expiresAtSeconds: number | null
   readonly renewed: boolean
 } | null {
-  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
-
   if (input.clientId && input.teamId && input.keyId && input.privateKey) {
+    const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
     const cacheKey = `${input.clientId}:${input.teamId}:${input.keyId}:${input.privateKey.slice(0, 24)}`
     if (
       cachedAppleSecret &&

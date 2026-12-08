@@ -1,5 +1,6 @@
 import { headers as nextHeaders } from "next/headers"
 import { redirect } from "next/navigation"
+import { connection } from "next/server"
 
 import { resolveServerActor } from "@/server/auth/session"
 import {
@@ -20,6 +21,7 @@ export async function requirePortalActor(options: {
   readonly portal: "client" | "admin"
   readonly nextPath: string
 }): Promise<ActorSessionContext> {
+  await connection()
   const headerStore = await nextHeaders()
   const actor = await resolveServerActor(headerStore)
   if (!actor) {
