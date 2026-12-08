@@ -13,9 +13,15 @@
   "include": [
     "worker/**/*.ts",
     "src/server/composition/worker.ts",
+    "src/server/composition/communications.ts",
     "src/server/config/**/*.ts",
     "src/server/infrastructure/**/*.ts",
-    "src/server/jobs/**/*.ts"
+    "src/server/jobs/**/*.ts",
+    "src/server/modules/communications/**/*.ts",
+    "src/server/modules/fulfilment/domain/**/*.ts",
+    "src/server/modules/fulfilment/infrastructure/pg-overdue-sweep.ts",
+    "src/server/modules/quotes/domain/**/*.ts",
+    "src/server/modules/identity/domain/**/*.ts"
   ],
   "exclude": ["node_modules", ".next", "dist-worker", "src/server/infrastructure/prisma.ts"]
 }

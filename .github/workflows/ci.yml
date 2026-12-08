@@ -56,6 +56,9 @@ jobs:
       - name: Apply database migrations
         run: pnpm db:deploy
 
+      - name: Seed database idempotently
+        run: pnpm db:seed
+
       - name: Check formatting
         run: pnpm format:check
 
@@ -79,6 +82,9 @@ jobs:
 
       - name: Build worker
         run: pnpm worker:build
+
+      - name: Smoke test compiled worker
+        run: node apps/web/dist-worker/worker/index.js --once
 
       - name: Build workspace
         run: pnpm build

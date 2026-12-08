@@ -26,6 +26,12 @@ tags:
     description: Staff-scoped customer directory, inquiry queue, and audit trail
   - name: Quotes
     description: Guest quote intake, customer quote requests, staff pricing, and idempotent acceptance
+  - name: Fulfilment
+    description: Bookings, shipments, pickups, cargo invoices, intake inspections, delivery handoffs, and exceptions
+  - name: Jobs
+    description: Staff-scoped background outbox failed-job inspection and replay
+  - name: Compliance
+    description: Account deletion workflow administration and audit compliance
   - name: Webhooks
     description: Authenticated provider callbacks
 paths:
@@ -338,6 +344,23 @@ paths:
           description: Reauthentication or administrator permission required
         "409":
           description: Invalid transfer target
+  /companies/{companyId}/close:
+    parameters:
+      - in: path
+        name: companyId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Companies]
+      operationId: closeCompanyAsSoleAdmin
+      summary: Close a company workspace as its sole active administrator (requires reverification)
+      responses:
+        "200":
+          description: Company closed
+        "403":
+          description: Reauthentication or administrator permission required
+        "409":
+          description: Transfer admin role to another active member or resolve open activity before closing
   /companies/{companyId}/invitations:
     parameters:
       - in: path
@@ -431,13 +454,16 @@ paths:
     post:
       tags: [Companies]
       operationId: declineInvitation
-      summary: Decline an invitation
-      security: []
+      summary: Decline an invitation (requires verified authenticated session matching invitation email)
       responses:
         "200":
           description: Invitation declined
+        "401":
+          description: Authentication required
+        "403":
+          description: Email mismatch or unverified session
         "409":
-          description: Invitation is not pending
+          description: Invitation is not pending or has expired
           content:
             application/json:
               schema:
@@ -520,6 +546,60 @@ paths:
           description: Audit log entries
         "403":
           description: Staff permission and verified 2FA required
+  /deletion-requests:
+    get:
+      tags: [Compliance, Operations]
+      operationId: listDeletionRequests
+      summary: List customer account deletion requests for operations or config admin staff
+      responses:
+        "200":
+          description: Paginated deletion requests
+        "403":
+          description: Staff permission and verified 2FA required
+  /deletion-requests/{requestId}:
+    parameters:
+      - in: path
+        name: requestId
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Compliance, Operations]
+      operationId: updateDeletionRequest
+      summary: Resolve or update resolution notes on an account deletion request
+      responses:
+        "200":
+          description: Deletion request updated
+        "403":
+          description: Staff permission and verified 2FA required
+        "404":
+          description: Deletion request not found
+  /jobs/failed:
+    get:
+      tags: [Jobs, Operations]
+      operationId: listFailedOutboxJobs
+      summary: List dead-lettered background outbox jobs for staff inspection
+      responses:
+        "200":
+          description: Failed outbox jobs
+        "403":
+          description: Staff permission and verified 2FA required
+  /jobs/failed/{jobId}/replay:
+    parameters:
+      - in: path
+        name: jobId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Jobs, Operations]
+      operationId: replayFailedOutboxJob
+      summary: Requeue a failed background outbox job for dispatch and write an audit log entry
+      responses:
+        "200":
+          description: Job requeued
+        "403":
+          description: Staff permission and verified 2FA required
+        "404":
+          description: Failed job not found
   /webhooks/email:
     post:
       tags: [Webhooks]
@@ -606,12 +686,12 @@ paths:
     post:
       tags: [Quotes]
       operationId: createQuoteRequest
-      summary: Create a customer quote request (draft or submitted)
+      summary: Create a customer quote request (draft or submitted; Idempotency-Key required when submitImmediately is true)
       parameters:
         - in: header
           name: Idempotency-Key
           required: false
-          schema: { type: string }
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "200":
           description: Idempotent replay returning the existing quote request
@@ -641,12 +721,19 @@ paths:
     patch:
       tags: [Quotes]
       operationId: updateQuoteDraft
-      summary: Edit or submit a customer quote draft (rejected once submitted or quoted)
+      summary: Edit or submit a customer quote draft (Idempotency-Key required when submit is true)
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "200":
-          description: Updated quote
+          description: Updated quote or idempotent replay
         "409":
-          description: Quote is no longer editable
+          description: Quote is no longer editable or idempotency key reused with different payload
+        "422":
+          description: Missing Idempotency-Key on submit or validation error
   /quotes/{quoteId}/versions:
     parameters:
       - in: path
@@ -705,7 +792,28 @@ paths:
         "403":
           description: Forbidden
         "409":
-          description: Quote closed or version not draft
+          description: Quote closed, version not draft, or loss approval required before issuing
+  /quotes/{quoteId}/versions/{versionId}/approve-loss:
+    parameters:
+      - in: path
+        name: quoteId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: versionId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Quotes, Operations]
+      operationId: approveQuoteVersionLoss
+      summary: Record independent finance approval or rejection for a loss-making draft quote version
+      responses:
+        "200":
+          description: Loss approval decision recorded
+        "403":
+          description: Finance permission required (cannot self-approve authored version)
+        "409":
+          description: Version is immutable or does not require loss approval
   /quotes/{quoteId}/accept:
     parameters:
       - in: path
@@ -734,6 +842,7 @@ paths:
       tags: [Public]
       operationId: lookupPublicShipmentTracking
       summary: Look up approved public milestone status by unguessable shipment reference
+      security: []
       responses:
         "200":
           description: Public tracking summary without PII or commercial rates
@@ -796,6 +905,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Booking confirmed and shipment created
@@ -832,6 +945,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Amendment request created
@@ -849,6 +966,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Cancellation request created
@@ -893,6 +1014,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "200":
           description: Decision recorded
@@ -969,6 +1094,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Cargo invoice created
@@ -976,6 +1105,27 @@ paths:
           description: Sender permission required
         "409":
           description: Shipment closed or invoice not eligible for replacement
+  /shipments/{shipmentId}/cargo-invoices/{invoiceId}:
+    patch:
+      tags: [Fulfilment]
+      operationId: updateDraftCargoInvoice
+      summary: Edit or submit a draft sender cargo invoice
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Draft cargo invoice updated or submitted
+        "403":
+          description: Sender or operations permission required
+        "409":
+          description: Cargo invoice is no longer a draft
   /shipments/{shipmentId}/intake-inspection:
     post:
       tags: [Fulfilment]
@@ -986,6 +1136,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Intake inspection recorded
@@ -1017,6 +1171,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 160 }
       responses:
         "201":
           description: Delivery recorded
