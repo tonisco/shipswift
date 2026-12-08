@@ -38,6 +38,8 @@ export type ExceptionType =
   | "intake_rejection"
   | "delivery_exception"
   | "booking_change_pending"
+  | "document_quarantined"
+  | "unmatched_settlement"
 export type ExceptionStatus = "open" | "in_progress" | "resolved"
 
 export const FULFILMENT_EVENT_TYPES = {

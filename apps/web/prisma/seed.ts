@@ -117,6 +117,32 @@ async function main(): Promise<void> {
     },
   })
 
+  const financeUser = await prisma.user.upsert({
+    where: { email: "finance.pilot@shipswift.example" },
+    update: { deletedAt: null, staffRole: "finance" },
+    create: {
+      id: "seed-user-finance-pilot",
+      name: "Morgan Patel",
+      email: "finance.pilot@shipswift.example",
+      emailVerified: true,
+      staffRole: "finance",
+      twoFactorEnabled: false,
+    },
+  })
+
+  const financeLeadUser = await prisma.user.upsert({
+    where: { email: "finance.lead@shipswift.example" },
+    update: { deletedAt: null, staffRole: "finance" },
+    create: {
+      id: "seed-user-finance-lead",
+      name: "Taylor Brooks",
+      email: "finance.lead@shipswift.example",
+      emailVerified: true,
+      staffRole: "finance",
+      twoFactorEnabled: false,
+    },
+  })
+
   await prisma.companyMembership.upsert({
     where: {
       userId_companyId: {
@@ -162,6 +188,22 @@ async function main(): Promise<void> {
       companyId: northstar.id,
     },
   })
+
+  for (const staff of [financeUser, financeLeadUser]) {
+    await prisma.staffAssignment.upsert({
+      where: {
+        userId_companyId: {
+          userId: staff.id,
+          companyId: northstar.id,
+        },
+      },
+      update: {},
+      create: {
+        userId: staff.id,
+        companyId: northstar.id,
+      },
+    })
+  }
 
   const existingNorthstarQuote = await prisma.quoteRequest.findUnique({
     where: { reference: "QT-SEED-1001" },
@@ -292,8 +334,25 @@ async function main(): Promise<void> {
     }
   }
 
+  const existingPolicy = await prisma.lossPolicy.findFirst({ where: { active: true } })
+  if (!existingPolicy) {
+    await prisma.lossPolicy.upsert({
+      where: { version: 1 },
+      update: { active: true },
+      create: {
+        version: 1,
+        companySharePercent: 20,
+        termsSummary:
+          "ShipSwift covers 20% of verified net physical cargo loss after documented complete, undamaged origin intake inspection.",
+        active: true,
+        approvedById: financeLeadUser.id,
+        approvedAt: new Date(),
+      },
+    })
+  }
+
   console.warn(
-    "ShipSwift R0-R3 seed applied cleanly (Northstar Home, Lumen Studio, scoped operator, synthetic quotes, and carriers).",
+    "ShipSwift R0-R4 seed applied cleanly (Northstar Home, Lumen Studio, scoped ops/finance staff, quotes, carriers, and loss policy).",
   )
 }
 

@@ -208,6 +208,98 @@ enum ExceptionType {
   intake_rejection
   delivery_exception
   booking_change_pending
+  document_quarantined
+  unmatched_settlement
+}
+
+enum DocumentCategory {
+  cargo_document
+  commercial_document
+  transport_document
+  delivery_document
+  billing_document
+  claim_evidence
+}
+
+enum DocumentReviewStatus {
+  awaiting_review
+  approved
+  changes_requested
+}
+
+enum DocumentUploadStatus {
+  pending_upload
+  uploaded
+  failed
+}
+
+enum DocumentScanStatus {
+  pending
+  clean
+  infected
+  unavailable
+}
+
+enum InvoiceStatus {
+  draft
+  issued
+  partially_paid
+  paid
+  void
+}
+
+enum InvoiceLineKind {
+  customer_charge
+  carrier_cost
+  surcharge
+  credit
+}
+
+enum SettlementMethod {
+  bank_transfer
+  wire
+  cheque
+  manual_verified
+  card
+}
+
+enum SupportTicketStatus {
+  open
+  in_progress
+  waiting_on_customer
+  resolved
+}
+
+enum ClaimType {
+  delivery_delay
+  damaged_cargo
+  missing_cargo
+  billing_concern
+  other
+}
+
+enum ClaimStatus {
+  open
+  under_review
+  more_info_needed
+  assessment_pending_approval
+  approved
+  declined
+  settled
+}
+
+enum ClaimIntakeEligibility {
+  eligible
+  ineligible_origin_intake
+  manual_review
+}
+
+enum InvoiceDisputeStatus {
+  open
+  under_review
+  more_info_needed
+  resolved_adjusted
+  resolved_upheld
 }
 
 enum ExceptionStatus {
@@ -318,9 +410,29 @@ model User {
   requestedBookingChanges BookingChangeRequest[] @relation("BookingChangeRequester")
   decidedBookingChanges   BookingChangeRequest[] @relation("BookingChangeDecider")
   notifications     Notification[]
-  ownedExceptions   ExceptionItem[]          @relation("ExceptionOwner")
-  resolvedExceptions ExceptionItem[]         @relation("ExceptionResolver")
+  ownedExceptions         ExceptionItem[]          @relation("ExceptionOwner")
+  resolvedExceptions      ExceptionItem[]          @relation("ExceptionResolver")
   handledDeletionRequests AccountDeletionRequest[] @relation("DeletionRequestHandler")
+  createdDocuments        Document[]               @relation("DocumentCreator")
+  reviewedDocuments       Document[]               @relation("DocumentReviewer")
+  uploadedDocumentVersions DocumentVersion[]       @relation("DocumentVersionUploader")
+  createdInvoices         Invoice[]                @relation("InvoiceCreator")
+  issuedInvoices          Invoice[]                @relation("InvoiceIssuer")
+  approvedInvoiceChanges  Invoice[]                @relation("InvoiceCustomerApprover")
+  preparedInvoiceLines    InvoiceLine[]            @relation("InvoiceLinePreparer")
+  approvedInvoiceLines    InvoiceLine[]            @relation("InvoiceLineApprover")
+  recordedSettlements     Settlement[]             @relation("SettlementRecorder")
+  approvedLossPolicies    LossPolicy[]             @relation("LossPolicyApprover")
+  createdClaims           Claim[]                  @relation("ClaimCreator")
+  assessedClaims          Claim[]                  @relation("ClaimAssessor")
+  approvedClaims          Claim[]                  @relation("ClaimApprover")
+  claimMessages           ClaimMessage[]           @relation("ClaimMessageAuthor")
+  createdTickets          SupportTicket[]          @relation("SupportTicketCreator")
+  assignedTickets         SupportTicket[]          @relation("SupportTicketAssignee")
+  ticketMessages          SupportMessage[]         @relation("SupportMessageAuthor")
+  createdDisputes         InvoiceDispute[]         @relation("InvoiceDisputeCreator")
+  preparedDisputes        InvoiceDispute[]         @relation("InvoiceDisputePreparer")
+  approvedDisputes        InvoiceDispute[]         @relation("InvoiceDisputeApprover")
 
   @@map("user")
 }
@@ -420,6 +532,13 @@ model Company {
   addresses        Address[]
   notifications    Notification[]
   exceptions       ExceptionItem[]
+  documents        Document[]
+  invoices         Invoice[]
+  settlements      Settlement[]
+  receipts         Receipt[]
+  claims           Claim[]
+  supportTickets   SupportTicket[]
+  invoiceDisputes  InvoiceDispute[]
 
   @@map("companies")
 }
@@ -763,6 +882,8 @@ model Booking {
   cargoInvoices             CargoInvoice[]
   changeRequests            BookingChangeRequest[]
   exceptions                ExceptionItem[]
+  documents                 Document[]
+  invoices                  Invoice[]
 
   @@index([companyId, status, createdAt])
   @@index([quoteRequestId])
@@ -817,6 +938,10 @@ model Shipment {
   intakeInspections         IntakeInspection[]
   changeRequests            BookingChangeRequest[]
   exceptions                ExceptionItem[]
+  documents                 Document[]
+  invoices                  Invoice[]
+  claims                    Claim[]
+  supportTickets            SupportTicket[]
 
   @@index([companyId, status, createdAt])
   @@index([status, createdAt])
@@ -1072,4 +1197,326 @@ model ExceptionItem {
   @@index([companyId, status, createdAt])
   @@index([status, dueAt])
   @@map("exception_items")
+}
+
+model Document {
+  id                   String               @id @default(uuid()) @db.Uuid
+  reference            String               @unique
+  companyId            String               @map("company_id") @db.Uuid
+  shipmentId           String?              @map("shipment_id") @db.Uuid
+  bookingId            String?              @map("booking_id") @db.Uuid
+  invoiceId            String?              @map("invoice_id") @db.Uuid
+  claimId              String?              @map("claim_id") @db.Uuid
+  ticketId             String?              @map("ticket_id") @db.Uuid
+  title                String
+  category             DocumentCategory
+  reviewStatus         DocumentReviewStatus @default(awaiting_review) @map("review_status")
+  reviewNote           String?              @map("review_note")
+  reviewedById         String?              @map("reviewed_by_id")
+  reviewedAt           DateTime?            @map("reviewed_at")
+  currentVersionNumber Int                  @default(1) @map("current_version_number")
+  createdById          String               @map("created_by_id")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+  company              Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shipment             Shipment?            @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  booking              Booking?             @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  invoice              Invoice?             @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  claim                Claim?               @relation(fields: [claimId], references: [id], onDelete: SetNull)
+  ticket               SupportTicket?       @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  createdBy            User                 @relation("DocumentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy           User?                @relation("DocumentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  versions             DocumentVersion[]
+  settlementEvidence   Settlement[]
+  invoiceLineEvidence  InvoiceLine[]
+
+  @@index([companyId, createdAt])
+  @@index([shipmentId, createdAt])
+  @@index([reviewStatus])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id               String               @id @default(uuid()) @db.Uuid
+  documentId       String               @map("document_id") @db.Uuid
+  versionNumber    Int                  @map("version_number")
+  fileName         String               @map("file_name")
+  mimeType         String               @map("mime_type")
+  sizeBytes        Int                  @map("size_bytes")
+  checksumSha256   String?              @map("checksum_sha256")
+  storageProvider  String               @map("storage_provider")
+  storageAccountId String               @map("storage_account_id")
+  bucket           String
+  objectKey        String               @unique @map("object_key")
+  uploadStatus     DocumentUploadStatus @default(pending_upload) @map("upload_status")
+  scanStatus       DocumentScanStatus   @default(pending) @map("scan_status")
+  scanSummary      String?              @map("scan_summary")
+  scannedAt        DateTime?            @map("scanned_at")
+  uploadedById     String               @map("uploaded_by_id")
+  uploadedAt       DateTime?            @map("uploaded_at")
+  createdAt        DateTime             @default(now()) @map("created_at")
+  document         Document             @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedBy       User                 @relation("DocumentVersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([documentId, versionNumber])
+  @@index([scanStatus, uploadStatus])
+  @@map("document_versions")
+}
+
+model Invoice {
+  id                         String           @id @default(uuid()) @db.Uuid
+  issuingEntity              String           @default("ShipSwift") @map("issuing_entity")
+  invoiceNumber              String           @map("invoice_number")
+  companyId                  String           @map("company_id") @db.Uuid
+  shipmentId                 String?          @map("shipment_id") @db.Uuid
+  bookingId                  String?          @map("booking_id") @db.Uuid
+  currency                   String           @default("USD")
+  status                     InvoiceStatus    @default(draft)
+  totalMinor                 Int              @default(0) @map("total_minor")
+  settledMinor               Int              @default(0) @map("settled_minor")
+  creditedMinor              Int              @default(0) @map("credited_minor")
+  estimatedCarrierCostMinor  Int              @default(0) @map("estimated_carrier_cost_minor")
+  actualCarrierCostMinor     Int              @default(0) @map("actual_carrier_cost_minor")
+  dueDate                    DateTime         @map("due_date")
+  notes                      String?
+  billingSnapshot            Json?            @map("billing_snapshot")
+  customerApprovalRequired   Boolean          @default(false) @map("customer_approval_required")
+  customerApprovedById       String?          @map("customer_approved_by_id")
+  customerApprovedAt         DateTime?        @map("customer_approved_at")
+  issuedById                 String?          @map("issued_by_id")
+  issuedAt                   DateTime?        @map("issued_at")
+  createdById                String           @map("created_by_id")
+  createdAt                  DateTime         @default(now()) @map("created_at")
+  updatedAt                  DateTime         @updatedAt @map("updated_at")
+  company                    Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shipment                   Shipment?        @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  booking                    Booking?         @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  createdBy                  User             @relation("InvoiceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  issuedBy                   User?            @relation("InvoiceIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  customerApprovedBy         User?            @relation("InvoiceCustomerApprover", fields: [customerApprovedById], references: [id], onDelete: SetNull)
+  lines                      InvoiceLine[]
+  settlements                Settlement[]
+  receipts                   Receipt[]
+  disputes                   InvoiceDispute[]
+  documents                  Document[]
+  supportTickets             SupportTicket[]
+
+  @@unique([issuingEntity, invoiceNumber])
+  @@index([companyId, status, createdAt])
+  @@index([shipmentId])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id                 String          @id @default(uuid()) @db.Uuid
+  invoiceId          String          @map("invoice_id") @db.Uuid
+  sortOrder          Int             @map("sort_order")
+  kind               InvoiceLineKind @default(customer_charge)
+  description        String
+  quantity           Int             @default(1)
+  unitAmountMinor    Int             @map("unit_amount_minor")
+  amountMinor        Int             @map("amount_minor")
+  isCustomerVisible  Boolean         @default(true) @map("is_customer_visible")
+  evidenceNote       String?         @map("evidence_note")
+  evidenceDocumentId String?         @map("evidence_document_id") @db.Uuid
+  preparedById       String?         @map("prepared_by_id")
+  approvedById       String?         @map("approved_by_id")
+  approvedAt         DateTime?       @map("approved_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  invoice            Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  evidenceDocument   Document?       @relation(fields: [evidenceDocumentId], references: [id], onDelete: SetNull)
+  preparedBy         User?           @relation("InvoiceLinePreparer", fields: [preparedById], references: [id], onDelete: SetNull)
+  approvedBy         User?           @relation("InvoiceLineApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId, sortOrder])
+  @@map("invoice_lines")
+}
+
+model Settlement {
+  id                 String           @id @default(uuid()) @db.Uuid
+  reference          String           @unique
+  invoiceId          String           @map("invoice_id") @db.Uuid
+  companyId          String           @map("company_id") @db.Uuid
+  amountMinor        Int              @map("amount_minor")
+  currency           String
+  method             SettlementMethod
+  externalReference  String           @map("external_reference")
+  evidenceNotes      String?          @map("evidence_notes")
+  evidenceDocumentId String?          @map("evidence_document_id") @db.Uuid
+  settledAt          DateTime         @map("settled_at")
+  recordedById       String           @map("recorded_by_id")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  invoice            Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company            Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  evidenceDocument   Document?        @relation(fields: [evidenceDocumentId], references: [id], onDelete: SetNull)
+  recordedBy         User             @relation("SettlementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  receipt            Receipt?
+
+  @@unique([invoiceId, externalReference])
+  @@index([companyId, settledAt])
+  @@map("settlements")
+}
+
+model Receipt {
+  id                            String           @id @default(uuid()) @db.Uuid
+  reference                     String           @unique
+  settlementId                  String           @unique @map("settlement_id") @db.Uuid
+  invoiceId                     String           @map("invoice_id") @db.Uuid
+  companyId                     String           @map("company_id") @db.Uuid
+  invoiceNumberSnapshot         String           @map("invoice_number_snapshot")
+  billingNameSnapshot           String           @map("billing_name_snapshot")
+  currency                      String
+  amountMinor                   Int              @map("amount_minor")
+  invoiceTotalMinorSnapshot     Int              @map("invoice_total_minor_snapshot")
+  remainingBalanceMinorSnapshot Int              @map("remaining_balance_minor_snapshot")
+  methodSnapshot                SettlementMethod @map("method_snapshot")
+  externalReferenceSnapshot     String           @map("external_reference_snapshot")
+  issuedAt                      DateTime         @map("issued_at")
+  createdAt                     DateTime         @default(now()) @map("created_at")
+  settlement                    Settlement       @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  invoice                       Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company                       Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, issuedAt])
+  @@map("receipts")
+}
+
+model LossPolicy {
+  id                  String    @id @default(uuid()) @db.Uuid
+  version             Int       @unique
+  companySharePercent Decimal   @map("company_share_percent") @db.Decimal(5, 2)
+  termsSummary        String    @map("terms_summary")
+  active              Boolean   @default(true)
+  effectiveFrom       DateTime  @default(now()) @map("effective_from")
+  approvedById        String?   @map("approved_by_id")
+  approvedAt          DateTime? @map("approved_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  approvedBy          User?     @relation("LossPolicyApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  claims              Claim[]
+
+  @@index([active, effectiveFrom])
+  @@map("loss_policies")
+}
+
+model Claim {
+  id                          String                 @id @default(uuid()) @db.Uuid
+  reference                   String                 @unique
+  companyId                   String                 @map("company_id") @db.Uuid
+  shipmentId                  String                 @map("shipment_id") @db.Uuid
+  claimType                   ClaimType              @map("claim_type")
+  subject                     String
+  description                 String
+  status                      ClaimStatus            @default(open)
+  intakeEligibility           ClaimIntakeEligibility @default(manual_review) @map("intake_eligibility")
+  currency                    String                 @default("USD")
+  claimedLossMinor            Int                    @default(0) @map("claimed_loss_minor")
+  documentedRecoveryMinor     Int                    @default(0) @map("documented_recovery_minor")
+  eligibleNetLossMinor        Int                    @default(0) @map("eligible_net_loss_minor")
+  policyVersionId             String?                @map("policy_version_id") @db.Uuid
+  policyPercentage            Decimal?               @map("policy_percentage") @db.Decimal(5, 2)
+  calculatedCompanyShareMinor Int?                   @map("calculated_company_share_minor")
+  assessmentReason            String?                @map("assessment_reason")
+  assessedById                String?                @map("assessed_by_id")
+  assessedAt                  DateTime?              @map("assessed_at")
+  decisionReason              String?                @map("decision_reason")
+  approvedById                String?                @map("approved_by_id")
+  approvedAt                  DateTime?              @map("approved_at")
+  settledMinor                Int?                   @map("settled_minor")
+  settledAt                   DateTime?              @map("settled_at")
+  settlementReference         String?                @map("settlement_reference")
+  createdById                 String                 @map("created_by_id")
+  createdAt                   DateTime               @default(now()) @map("created_at")
+  updatedAt                   DateTime               @updatedAt @map("updated_at")
+  company                     Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shipment                    Shipment               @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  policyVersion               LossPolicy?            @relation(fields: [policyVersionId], references: [id], onDelete: SetNull)
+  createdBy                   User                   @relation("ClaimCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  assessedBy                  User?                  @relation("ClaimAssessor", fields: [assessedById], references: [id], onDelete: SetNull)
+  approvedBy                  User?                  @relation("ClaimApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  messages                    ClaimMessage[]
+  documents                   Document[]
+
+  @@index([companyId, status, createdAt])
+  @@index([shipmentId])
+  @@map("claims")
+}
+
+model ClaimMessage {
+  id         String   @id @default(uuid()) @db.Uuid
+  claimId    String   @map("claim_id") @db.Uuid
+  authorId   String   @map("author_id")
+  isInternal Boolean  @default(false) @map("is_internal")
+  body       String
+  createdAt  DateTime @default(now()) @map("created_at")
+  claim      Claim    @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  author     User     @relation("ClaimMessageAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([claimId, createdAt])
+  @@map("claim_messages")
+}
+
+model SupportTicket {
+  id              String              @id @default(uuid()) @db.Uuid
+  reference       String              @unique
+  companyId       String              @map("company_id") @db.Uuid
+  shipmentId      String?             @map("shipment_id") @db.Uuid
+  invoiceId       String?             @map("invoice_id") @db.Uuid
+  subject         String
+  status          SupportTicketStatus @default(open)
+  assignedStaffId String?             @map("assigned_staff_id")
+  createdById     String              @map("created_by_id")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+  company         Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shipment        Shipment?           @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  invoice         Invoice?            @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  assignedStaff   User?               @relation("SupportTicketAssignee", fields: [assignedStaffId], references: [id], onDelete: SetNull)
+  createdBy       User                @relation("SupportTicketCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  messages        SupportMessage[]
+  documents       Document[]
+
+  @@index([companyId, status, createdAt])
+  @@map("support_tickets")
+}
+
+model SupportMessage {
+  id         String        @id @default(uuid()) @db.Uuid
+  ticketId   String        @map("ticket_id") @db.Uuid
+  authorId   String        @map("author_id")
+  isInternal Boolean       @default(false) @map("is_internal")
+  body       String
+  createdAt  DateTime      @default(now()) @map("created_at")
+  ticket     SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author     User          @relation("SupportMessageAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([ticketId, createdAt])
+  @@map("support_messages")
+}
+
+model InvoiceDispute {
+  id                    String               @id @default(uuid()) @db.Uuid
+  reference             String               @unique
+  invoiceId             String               @map("invoice_id") @db.Uuid
+  companyId             String               @map("company_id") @db.Uuid
+  questionedAmountMinor Int                  @map("questioned_amount_minor")
+  currency              String
+  reason                String
+  status                InvoiceDisputeStatus @default(open)
+  decisionNote          String?              @map("decision_note")
+  adjustmentMinor       Int                  @default(0) @map("adjustment_minor")
+  preparedById          String?              @map("prepared_by_id")
+  approvedById          String?              @map("approved_by_id")
+  decidedAt             DateTime?            @map("decided_at")
+  createdById           String               @map("created_by_id")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
+  invoice               Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company               Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  createdBy             User                 @relation("InvoiceDisputeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  preparedBy            User?                @relation("InvoiceDisputePreparer", fields: [preparedById], references: [id], onDelete: SetNull)
+  approvedBy            User?                @relation("InvoiceDisputeApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt])
+  @@index([invoiceId])
+  @@map("invoice_disputes")
 }

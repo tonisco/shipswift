@@ -58,6 +58,8 @@ export const EXCEPTION_TYPES = [
   "intake_rejection",
   "delivery_exception",
   "booking_change_pending",
+  "document_quarantined",
+  "unmatched_settlement",
 ] as const
 
 export const EXCEPTION_STATUSES = ["open", "in_progress", "resolved"] as const
