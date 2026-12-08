@@ -18,7 +18,17 @@ const envSchema = z.object({
   DIRECT_DATABASE_URL: optionalNonEmptyString,
   EMAIL_PROVIDER: z.enum(["resend", "console"]).default("resend"),
   REQUIRE_EMAIL_VERIFICATION: z.enum(["true", "false"]).default("false"),
-  STORAGE_PROVIDER: z.enum(["s3"]).default("s3"),
+  STORAGE_PROVIDER: z.enum(["s3", "local"]).default("s3"),
+  S3_BUCKET: optionalNonEmptyString,
+  S3_REGION: optionalNonEmptyString,
+  S3_ENDPOINT: optionalUrl,
+  S3_ACCESS_KEY_ID: optionalNonEmptyString,
+  S3_SECRET_ACCESS_KEY: optionalNonEmptyString,
+  S3_ACCOUNT_ID: optionalNonEmptyString,
+  LOCAL_STORAGE_DIR: optionalNonEmptyString,
+  FILE_SCANNER_MODE: z.enum(["local", "http", "unavailable"]).optional(),
+  FILE_SCANNER_URL: optionalUrl,
+  FILE_SCANNER_TOKEN: optionalNonEmptyString,
   PAYMENT_PROVIDER: z.enum(["none", "stripe", "paystack", "flutterwave"]).default("none"),
   BETTER_AUTH_SECRET: optionalNonEmptyString,
   BETTER_AUTH_URL: optionalUrl,
@@ -60,6 +70,16 @@ export function getServerEnv(): ServerEnv {
     EMAIL_PROVIDER: process.env.EMAIL_PROVIDER,
     REQUIRE_EMAIL_VERIFICATION: process.env.REQUIRE_EMAIL_VERIFICATION,
     STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+    S3_BUCKET: process.env.S3_BUCKET,
+    S3_REGION: process.env.S3_REGION,
+    S3_ENDPOINT: process.env.S3_ENDPOINT,
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+    S3_ACCOUNT_ID: process.env.S3_ACCOUNT_ID,
+    LOCAL_STORAGE_DIR: process.env.LOCAL_STORAGE_DIR,
+    FILE_SCANNER_MODE: process.env.FILE_SCANNER_MODE,
+    FILE_SCANNER_URL: process.env.FILE_SCANNER_URL,
+    FILE_SCANNER_TOKEN: process.env.FILE_SCANNER_TOKEN,
     PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
@@ -87,7 +107,12 @@ export function getServerEnv(): ServerEnv {
     throw new Error(`Invalid server environment configuration: ${details}`)
   }
 
-  cachedEnv = parsed.data
+  cachedEnv = {
+    ...parsed.data,
+    FILE_SCANNER_MODE:
+      parsed.data.FILE_SCANNER_MODE ??
+      (parsed.data.NODE_ENV === "production" ? "unavailable" : "local"),
+  }
   return cachedEnv
 }
 

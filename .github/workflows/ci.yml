@@ -32,6 +32,8 @@ jobs:
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       EXPO_PUBLIC_API_URL: http://localhost:3000
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shipswift?schema=public
+      STORAGE_PROVIDER: local
+      FILE_SCANNER_MODE: local
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:

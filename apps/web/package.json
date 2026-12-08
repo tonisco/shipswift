@@ -9,7 +9,7 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run tests/unit",
-    "test:integration": "vitest run tests/integration",
+    "test:integration": "vitest run --no-file-parallelism tests/integration",
     "test:e2e": "playwright test",
     "api:lint": "redocly lint ../../docs/openapi.yaml",
     "db:generate": "prisma generate",
@@ -21,6 +21,8 @@
     "worker:start": "node dist-worker/worker/index.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@base-ui/react": "^1.9.0",
     "@better-auth/expo": "^1.7.30",
     "@hookform/resolvers": "^7.0.12",
