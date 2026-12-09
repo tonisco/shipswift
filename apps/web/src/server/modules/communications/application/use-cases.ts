@@ -1,3 +1,4 @@
+import { formatMinorAmount } from "../../../../contracts/money"
 import { NotFoundError, ValidationError } from "../../identity/domain/errors"
 import {
   type EmailCategory,
@@ -352,7 +353,7 @@ export async function processQuoteNotificationOutboxEvent(
     const currency = typeof event.payload.currency === "string" ? event.payload.currency : "USD"
     const totalAmountMinor =
       typeof event.payload.totalAmountMinor === "number" ? event.payload.totalAmountMinor : 0
-    const formattedTotal = `${currency} ${(totalAmountMinor / 100).toFixed(2)}`
+    const formattedTotal = formatMinorAmount(currency, totalAmountMinor)
 
     await sendTransactionalEmail(deps, {
       internalMessageId,
@@ -387,7 +388,7 @@ export async function processQuoteNotificationOutboxEvent(
       text: [
         `Customer accepted quote ${quoteReference}.`,
         `Booking request ${bookingReference} created with status awaiting_carrier_confirmation.`,
-        `Agreed selling total: ${currency} ${(agreedSellingMinor / 100).toFixed(2)}`,
+        `Agreed selling total: ${formatMinorAmount(currency, agreedSellingMinor)}`,
       ].join("\n"),
       templateName: "quote_accepted_operations",
       category: "quote",
@@ -490,6 +491,132 @@ export async function processFulfilmentNotificationOutboxEvent(
     text: message.lines.join("\n"),
     templateName: message.templateName,
     category: "shipment_updates",
+  })
+}
+
+const BILLING_DOCUMENT_EMAIL_MESSAGES: Readonly<
+  Record<
+    string,
+    (payload: Record<string, unknown>) => {
+      readonly subject: string
+      readonly lines: readonly string[]
+      readonly templateName: string
+      readonly category: EmailCategory
+    }
+  >
+> = {
+  "documents.notify_document_quarantined": (p) => ({
+    subject: `Document quarantined: ${String(p.documentReference ?? "")}`,
+    lines: [
+      `Document ${String(p.title ?? p.documentReference ?? "")} was quarantined during security scan.`,
+      `Status: ${String(p.scanStatus ?? "quarantined")}`,
+      `Details: ${String(p.scanSummary ?? "Upload a clean replacement file.")}`,
+    ],
+    templateName: "document_quarantined_customer",
+    category: "shipment_updates",
+  }),
+  "documents.notify_document_reviewed": (p) => ({
+    subject: `Document review update: ${String(p.documentReference ?? "")}`,
+    lines: [
+      `Document ${String(p.title ?? p.documentReference ?? "")} review status: ${String(p.reviewStatus ?? "")}.`,
+      ...(typeof p.reviewNote === "string" && p.reviewNote ? [`Note: ${p.reviewNote}`] : []),
+    ],
+    templateName: "document_reviewed_customer",
+    category: "shipment_updates",
+  }),
+  "billing.notify_invoice_issued": (p) => ({
+    subject: `Invoice ${String(p.invoiceNumber ?? "")} issued`,
+    lines: [
+      `Invoice ${String(p.invoiceNumber ?? "")} has been issued for ${String(p.companyName ?? "your account")}.`,
+      `Total: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.totalMinor ?? 0))}`,
+    ],
+    templateName: "invoice_issued_customer",
+    category: "billing_updates",
+  }),
+  "billing.notify_settlement_recorded": (p) => ({
+    subject: `Payment receipt ${String(p.receiptReference ?? "")} recorded`,
+    lines: [
+      `Settlement recorded for invoice ${String(p.invoiceNumber ?? "")}.`,
+      `Amount settled: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.amountMinor ?? 0))}`,
+      `Remaining balance: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.remainingBalanceMinor ?? 0))}`,
+    ],
+    templateName: "settlement_recorded_customer",
+    category: "billing_updates",
+  }),
+  "billing.notify_claim_updated": (p) => ({
+    subject: `Claim ${String(p.claimReference ?? "")} update: ${String(p.status ?? "")}`,
+    lines: [
+      `Claim ${String(p.claimReference ?? "")} status is now ${String(p.status ?? "")}.`,
+      ...(typeof p.decisionReason === "string" && p.decisionReason
+        ? [`Details: ${p.decisionReason}`]
+        : []),
+    ],
+    templateName: "claim_updated_customer",
+    category: "billing_updates",
+  }),
+  "billing.notify_dispute_decided": (p) => ({
+    subject: `Invoice dispute ${String(p.disputeReference ?? "")} update`,
+    lines: [
+      `Dispute ${String(p.disputeReference ?? "")} status: ${String(p.status ?? "")}.`,
+      ...(typeof p.decisionNote === "string" && p.decisionNote ? [`Note: ${p.decisionNote}`] : []),
+    ],
+    templateName: "invoice_dispute_decided_customer",
+    category: "billing_updates",
+  }),
+  "support.notify_ticket_created": (p) => ({
+    subject: `Support ticket opened: ${String(p.reference ?? "")}`,
+    lines: [
+      `Support ticket ${String(p.reference ?? "")} has been opened: ${String(p.subject ?? "")}.`,
+    ],
+    templateName: "support_ticket_created_customer",
+    category: "shipment_updates",
+  }),
+  "support.notify_ticket_updated": (p) => ({
+    subject: `Support ticket ${String(p.reference ?? "")} updated`,
+    lines: [
+      `Support ticket ${String(p.reference ?? "")} (${String(p.subject ?? "")}) was updated.`,
+      ...(typeof p.status === "string" && p.status ? [`Status: ${p.status}`] : []),
+    ],
+    templateName: "support_ticket_updated_customer",
+    category: "shipment_updates",
+  }),
+}
+
+export function isBillingAndDocumentOutboxEventType(eventType: string): boolean {
+  return Object.hasOwn(BILLING_DOCUMENT_EMAIL_MESSAGES, eventType)
+}
+
+export async function processBillingAndDocumentOutboxEvent(
+  deps: CommunicationsServiceDeps,
+  event: {
+    readonly eventId: string
+    readonly eventType: string
+    readonly payload: Record<string, unknown>
+  },
+): Promise<void> {
+  const customerEmail =
+    typeof event.payload.customerEmail === "string"
+      ? event.payload.customerEmail
+      : typeof event.payload.recipientEmail === "string"
+        ? event.payload.recipientEmail
+        : null
+  if (!customerEmail) {
+    return
+  }
+
+  const templateBuilder = BILLING_DOCUMENT_EMAIL_MESSAGES[event.eventType]
+  if (!templateBuilder) {
+    return
+  }
+
+  const message = templateBuilder(event.payload)
+  await sendTransactionalEmail(deps, {
+    internalMessageId: `billing-doc-${event.eventId}`,
+    to: customerEmail,
+    subject: message.subject,
+    text: message.lines.join("\n"),
+    templateName: message.templateName,
+    category: message.category,
   })
 }
 

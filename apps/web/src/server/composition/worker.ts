@@ -6,6 +6,8 @@ import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
 import {
+  isBillingAndDocumentOutboxEventType,
+  processBillingAndDocumentOutboxEvent,
   processFulfilmentNotificationOutboxEvent,
   processInquiryOutboxEmail,
   processQuoteNotificationOutboxEvent,
@@ -91,6 +93,12 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
               )
             ) {
               await processFulfilmentNotificationOutboxEvent(createCommunicationsDeps(), {
+                eventId: event.eventId,
+                eventType: event.eventType,
+                payload: (event.payload as Record<string, unknown>) ?? {},
+              })
+            } else if (isBillingAndDocumentOutboxEventType(event.eventType)) {
+              await processBillingAndDocumentOutboxEvent(createCommunicationsDeps(), {
                 eventId: event.eventId,
                 eventType: event.eventType,
                 payload: (event.payload as Record<string, unknown>) ?? {},
