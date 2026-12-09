@@ -2,6 +2,10 @@ import type { Prisma } from "@/generated/prisma/client"
 import { getPrismaClient } from "@/server/infrastructure/prisma"
 
 import {
+  evaluateClaimIntakeEligibility,
+  generateBillingReference,
+} from "../../billing/domain/billing"
+import {
   AuthorizationError,
   ConflictError,
   NotFoundError,
@@ -2515,6 +2519,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           company_id: string
           status: ShipmentStatus
           last_milestone_at: Date | null
+          currency: string
           is_replacement_booking: boolean
         }>
       >`
@@ -2525,6 +2530,7 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           s.company_id,
           s.status,
           s.last_milestone_at,
+          b.currency,
           (b.replaces_booking_id IS NOT NULL) AS is_replacement_booking
         FROM shipments s
         JOIN bookings b ON b.id = s.booking_id
@@ -2671,6 +2677,85 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           },
           update: {},
         })
+
+        const existingClaim = await tx.claim.findFirst({
+          where: {
+            shipmentId: row.id,
+            status: { notIn: ["declined", "settled"] },
+            claimType: { in: ["damaged_cargo", "missing_cargo"] },
+          },
+          select: { id: true },
+        })
+        if (!existingClaim) {
+          const [inspections, cargoInvoices] = await Promise.all([
+            tx.intakeInspection.findMany({
+              where: { shipmentId: row.id },
+              select: { outcome: true },
+            }),
+            tx.cargoInvoice.findMany({
+              where: { shipmentId: row.id },
+              select: { status: true },
+            }),
+          ])
+          const outcomes: Array<"accepted_at_intake" | "rejected_at_intake"> = inspections.map(
+            (i) => i.outcome,
+          )
+          if (cargoInvoices.some((ci) => ci.status === "rejected_at_intake")) {
+            outcomes.push("rejected_at_intake")
+          }
+          const uninspectedSubmittedCount = cargoInvoices.filter(
+            (ci) => ci.status === "submitted",
+          ).length
+          const intakeEligibility = evaluateClaimIntakeEligibility(outcomes, {
+            uninspectedSubmittedCount,
+          })
+          const autoClaimType =
+            input.condition === "shortage_reported" ||
+            input.observedPackages < authoritativeExpectedPackages
+              ? "missing_cargo"
+              : "damaged_cargo"
+          const claimDescription = `Automatically opened from delivery exception: observed ${input.observedPackages} of ${authoritativeExpectedPackages} packages (${input.condition.replaceAll("_", " ")}). Received by ${input.receivedByName}. ${input.evidenceNotes}`
+
+          const autoClaim = await tx.claim.create({
+            data: {
+              reference: generateBillingReference("CLM"),
+              companyId: row.company_id,
+              shipmentId: row.id,
+              claimType: autoClaimType,
+              subject: `Delivery exception claim for ${row.reference}`,
+              description: claimDescription,
+              status: "open",
+              intakeEligibility,
+              currency: row.currency || "USD",
+              claimedLossMinor: 0,
+              createdById: input.actorId,
+              messages: {
+                create: {
+                  authorId: input.actorId,
+                  isInternal: false,
+                  body: claimDescription,
+                },
+              },
+            },
+          })
+
+          await tx.auditEvent.create({
+            data: {
+              companyId: row.company_id,
+              actorId: input.actorId,
+              action: "billing.claim_auto_opened",
+              resourceType: "claim",
+              resourceId: autoClaim.id,
+              requestId: input.requestId,
+              metadata: {
+                reference: autoClaim.reference,
+                shipmentId: row.id,
+                claimType: autoClaimType,
+                intakeEligibility,
+              },
+            },
+          })
+        }
       }
 
       const targets = await resolveShipmentNotificationTargets(tx, {

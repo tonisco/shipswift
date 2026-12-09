@@ -262,6 +262,7 @@ test.describe("R3 booking confirmation, shipment milestones, delivery, and publi
          )`,
         [companyId],
       )
+      await pool.query(`DELETE FROM claims WHERE company_id = $1`, [companyId])
       await pool.query(`DELETE FROM audit_events WHERE company_id = $1`, [companyId])
       await pool.query(`DELETE FROM exception_items WHERE company_id = $1`, [companyId])
       await pool.query(`DELETE FROM notifications WHERE company_id = $1 OR user_id IN ($2, $3)`, [

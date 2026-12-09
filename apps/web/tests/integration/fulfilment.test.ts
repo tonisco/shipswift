@@ -337,6 +337,7 @@ async function cleanupR3Fixtures(input: {
       })
     }
 
+    await prisma.claim.deleteMany({ where: { companyId: { in: companyIds } } })
     await prisma.auditEvent.deleteMany({ where: { companyId: { in: companyIds } } })
     await prisma.exceptionItem.deleteMany({ where: { companyId: { in: companyIds } } })
     await prisma.notification.deleteMany({
@@ -1003,6 +1004,15 @@ describe("R3 fulfilment integration flows", () => {
       expect(delJson.data.delivery.expectedPackages).toBe(8)
       expect(delJson.data.delivery.outcome).toBe("delivery_exception")
       expect(delJson.data.shipmentStatus).toBe("in_transit")
+
+      const autoClaims = await prisma.claim.findMany({
+        where: { shipmentId: shipmentId2 },
+        orderBy: [{ createdAt: "desc" }],
+      })
+      expect(autoClaims).toHaveLength(1)
+      expect(autoClaims[0]?.claimType).toBe("missing_cargo")
+      expect(autoClaims[0]?.status).toBe("open")
+      expect(autoClaims[0]?.intakeEligibility).toBe("eligible")
 
       // Completed delivery cannot be reversed by a late cargo invoice / intake inspection
       const thirdBooking = await createAcceptedBooking({
