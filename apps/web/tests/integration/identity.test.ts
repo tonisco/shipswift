@@ -739,6 +739,11 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
     const suffix = Date.now()
     const webhookEventId = `svix-test-${suffix}`
     const externalEmailId = `re-msg-${suffix}`
+    const inboxEmail = env.OPERATIONS_INBOX_EMAIL.trim().toLowerCase()
+
+    await prisma.emailSuppression
+      .deleteMany({ where: { email: inboxEmail } })
+      .catch(() => undefined)
 
     const res = await submitInquiryRoute(
       new Request("http://localhost:3000/api/v1/public/inquiries", {
@@ -780,7 +785,11 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
 
       await prisma.emailDelivery.update({
         where: { id: deliveries[0]!.id },
-        data: { externalMessageId: externalEmailId },
+        data: {
+          provider: "resend",
+          providerAccountId: "resend",
+          externalMessageId: externalEmailId,
+        },
       })
 
       const bounceRes = await emailWebhookRoute(
@@ -873,6 +882,9 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
         await prisma.outboxEvent.deleteMany({ where: { id: record.outboxEventId } })
       }
       await prisma.publicInquiry.deleteMany({ where: { id: inquiryId } })
+      await prisma.emailSuppression
+        .deleteMany({ where: { email: inboxEmail } })
+        .catch(() => undefined)
     }
   }, 15_000)
 
@@ -1039,6 +1051,10 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
     let earlyOutboxId: string | null = null
     let deliveredInquiryId: string | null = null
     let deliveredOutboxId: string | null = null
+
+    await prisma.emailSuppression
+      .deleteMany({ where: { email: "operations@shipswift.example" } })
+      .catch(() => undefined)
 
     try {
       const earlyCreated = await commRepo.createPublicInquiryWithOutbox({
@@ -1290,6 +1306,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
       // 4. Retry recovery: transient provider timeout on attempt 1, success on attempt 2, then email.delivered
       const retryInternalId = `inq-retry-${suffix}`
       const retryMsgId = `re-retry-${suffix}`
+      const retryRecipientEmail = `ops-retry-${suffix}@shipswift.example`
       const retryDeliveredEventId = `svix-retry-delivered-${suffix}`
       const retryCreated = await commRepo.createPublicInquiryWithOutbox({
         name: "Retry Recovery",
@@ -1301,7 +1318,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
         deliveryInternalMessageId: retryInternalId,
         provider: "resend",
         providerAccountId: "resend",
-        recipientEmail: "operations@shipswift.example",
+        recipientEmail: retryRecipientEmail,
         templateName: "public_inquiry_operations",
         requestId: `req-retry-${suffix}`,
       })
@@ -1310,7 +1327,7 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
         let attempt = 0
         const flakyDeps = {
           repo: commRepo,
-          operationsInboxEmail: "operations@shipswift.example",
+          operationsInboxEmail: retryRecipientEmail,
           emailSender: {
             provider: "resend",
             providerAccountId: "resend",
@@ -1471,6 +1488,9 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
           .deleteMany({ where: { id: { in: inquiryIds } } })
           .catch(() => undefined)
       }
+      await prisma.emailSuppression
+        .deleteMany({ where: { email: "operations@shipswift.example" } })
+        .catch(() => undefined)
     }
   })
 })

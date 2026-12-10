@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import path from "node:path"
 
 import AxeBuilder from "@axe-core/playwright"
-import { expect, test } from "@playwright/test"
+import { expect, type Page, test } from "@playwright/test"
 import { hashPassword } from "better-auth/crypto"
 import dotenv from "dotenv"
 import { Pool } from "pg"
@@ -43,6 +43,32 @@ function generateTotpFromUri(totpUri: string): string {
     (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
     ((hmac[offset + 3] ?? 0) & 0xff)
   return String(code % 1_000_000).padStart(6, "0")
+}
+
+async function signInViaUi(page: Page, email: string, password: string, expectedUrl: RegExp) {
+  await page.goto("/login")
+  await page.getByLabel("Work email").fill(email)
+  await page.getByLabel("Password", { exact: true }).fill(password)
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await page.getByRole("button", { name: /^Sign in$/i }).click()
+    const rateLimited = page.getByText(/Too many requests/i)
+    const result = await Promise.race([
+      page.waitForURL(expectedUrl, { timeout: 6_000 }).then(() => "navigated" as const),
+      rateLimited.waitFor({ state: "visible", timeout: 6_000 }).then(() => "rate_limited" as const),
+    ]).catch(() => "retry" as const)
+
+    if (result === "navigated") {
+      return
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, result === "rate_limited" ? 10_500 : 1_500),
+      )
+    }
+  }
+
+  await expect(page).toHaveURL(expectedUrl)
 }
 
 test.describe("R2 public quote wizard, workspace quote workflow, and booking acceptance", () => {
@@ -167,11 +193,7 @@ test.describe("R2 public quote wizard, workspace quote workflow, and booking acc
         [opsUserId, companyName, randomUUID()],
       )
 
-      await opsPage.goto("/login")
-      await opsPage.getByLabel("Work email").fill(opsEmail)
-      await opsPage.getByLabel("Password", { exact: true }).fill("Password123!")
-      await opsPage.getByRole("button", { name: /^Sign in$/i }).click()
-      await expect(opsPage).toHaveURL(/\/two-factor-setup/)
+      await signInViaUi(opsPage, opsEmail, "Password123!", /\/two-factor-setup/)
 
       const totpURI = await opsPage.evaluate(async () => {
         const res = await fetch("/api/auth/two-factor/enable", {
