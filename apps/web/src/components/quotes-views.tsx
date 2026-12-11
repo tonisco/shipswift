@@ -876,6 +876,7 @@ export function QuoteDetailView({
   canViewInternalMargins,
   canApproveLoss = false,
   currentUserId,
+  lossPolicyTerms = null,
 }: {
   readonly portal: "client" | "admin"
   readonly initialQuote: QuoteRequestView
@@ -885,6 +886,10 @@ export function QuoteDetailView({
   readonly canViewInternalMargins: boolean
   readonly canApproveLoss?: boolean
   readonly currentUserId?: string
+  readonly lossPolicyTerms?: {
+    readonly companySharePercent: number
+    readonly termsSummary: string
+  } | null
 }) {
   const router = useRouter()
   const [quoteOverride, setQuoteOverride] = useState<QuoteRequestView | null>(null)
@@ -1453,18 +1458,28 @@ export function QuoteDetailView({
                     ) : null}
 
                     {acceptable ? (
-                      <div className="flex justify-end border-t border-border pt-3">
-                        <button
-                          type="button"
-                          disabled={submittingAction}
-                          onClick={() => handleAcceptOffer(version.id)}
-                          className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-                        >
-                          <span>
-                            {submittingAction ? "Creating booking request..." : "Accept quote"}
+                      <div className="space-y-3 border-t border-border pt-3">
+                        <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-navy">
+                          <span className="font-bold">
+                            Cargo loss-sharing policy before booking:{" "}
                           </span>
-                          <ArrowRight className="size-4" aria-hidden="true" />
-                        </button>
+                          {lossPolicyTerms
+                            ? `${lossPolicyTerms.companySharePercent}% company share on verified claims — ${lossPolicyTerms.termsSummary}`
+                            : "Standard claim review terms apply; active policy percentage must be configured before claim payout approvals."}
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={submittingAction}
+                            onClick={() => handleAcceptOffer(version.id)}
+                            className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
+                          >
+                            <span>
+                              {submittingAction ? "Creating booking request..." : "Accept quote"}
+                            </span>
+                            <ArrowRight className="size-4" aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
                     ) : null}
                   </div>

@@ -4,7 +4,9 @@ import { Suspense } from "react"
 import { QuoteDetailView } from "@/components/quotes-views"
 import { WorkspaceShell } from "@/components/workspace-shell"
 import { requirePortalActor } from "@/server/auth/portal-guard"
+import { createBillingRepo } from "@/server/composition/billing"
 import { createQuotesRepo } from "@/server/composition/quotes"
+import { getActiveLossPolicyForActor } from "@/server/modules/billing/application/use-cases"
 import { findActiveMembership } from "@/server/modules/identity/domain/access"
 import { AuthorizationError, NotFoundError } from "@/server/modules/identity/domain/errors"
 import { getQuoteDetailForActor } from "@/server/modules/quotes/application/use-cases"
@@ -26,8 +28,12 @@ async function ClientQuoteDetailInner({
   })
 
   let quote
+  let activePolicy = null
   try {
-    quote = await getQuoteDetailForActor(createQuotesRepo(), actor, quoteId)
+    ;[quote, activePolicy] = await Promise.all([
+      getQuoteDetailForActor(createQuotesRepo(), actor, quoteId),
+      getActiveLossPolicyForActor(createBillingRepo(), actor),
+    ])
   } catch (error) {
     if (error instanceof AuthorizationError) {
       redirect("/access-denied")
@@ -64,6 +70,14 @@ async function ClientQuoteDetailInner({
         canAcceptQuote={hasCustomerMembership}
         canEditPricing={false}
         canViewInternalMargins={false}
+        lossPolicyTerms={
+          activePolicy
+            ? {
+                companySharePercent: activePolicy.companySharePercent,
+                termsSummary: activePolicy.termsSummary,
+              }
+            : null
+        }
       />
     </WorkspaceShell>
   )
