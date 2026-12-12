@@ -1394,6 +1394,374 @@ paths:
           description: Operations permission required
         "404":
           description: Exception item not found
+  /documents:
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List shipment, commercial, billing, or claim documents in actor scope
+      responses:
+        "200":
+          description: Documents page
+  /documents/uploads:
+    post:
+      tags: [Documents]
+      operationId: initiateDocumentUpload
+      summary: Authorize a private object upload for a new document
+      responses:
+        "201":
+          description: Document metadata created and private upload URL issued
+        "422":
+          description: Unsupported file type or size
+  /documents/{documentId}:
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get document metadata and version scan history
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Document details
+        "404":
+          description: Document not found
+  /documents/{documentId}/versions:
+    post:
+      tags: [Documents]
+      operationId: initiateDocumentVersionUpload
+      summary: Authorize a replacement version upload for an existing document
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: New document version authorized
+  /documents/{documentId}/complete:
+    post:
+      tags: [Documents]
+      operationId: completeDocumentUpload
+      summary: Finalize an uploaded document version and execute malware/type scan
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Upload completed with scan outcome
+  /documents/{documentId}/download:
+    post:
+      tags: [Documents]
+      operationId: issueDocumentDownload
+      summary: Issue short-lived private download URL for a clean uploaded version
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Short-lived private download access. Send any returned data.download.headers with the GET request to data.download.downloadUrl, including If-Match for ETag-bound downloads.
+        "409":
+          description: Version is quarantined or not yet cleanly scanned
+  /documents/{documentId}/review:
+    post:
+      tags: [Documents]
+      operationId: reviewDocument
+      summary: Approve or request changes on an uploaded document
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Review recorded
+        "403":
+          description: Assigned staff permission required
+  /documents/transfer/{token}:
+    get:
+      tags: [Documents]
+      operationId: downloadLocalPrivateObject
+      summary: Stream private document bytes using a signed short-lived token (local store)
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Private file bytes
+        "403":
+          description: Invalid or expired transfer token
+    put:
+      tags: [Documents]
+      operationId: uploadLocalPrivateObject
+      summary: Receive private document bytes using a signed short-lived upload token (local store)
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Object bytes written
+        "403":
+          description: Invalid or expired transfer token
+  /invoices:
+    get:
+      tags: [Billing]
+      operationId: listInvoices
+      summary: List invoices in actor company scope (margins restricted to finance)
+      responses:
+        "200":
+          description: Invoices page
+    post:
+      tags: [Billing]
+      operationId: createInvoice
+      summary: Create a draft invoice (finance only)
+      responses:
+        "201":
+          description: Draft invoice created
+        "403":
+          description: Finance permission required
+  /invoices/{invoiceId}:
+    get:
+      tags: [Billing]
+      operationId: getInvoice
+      summary: View invoice detail, settlements, and finance-only carrier margin
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice detail
+    patch:
+      tags: [Billing]
+      operationId: updateInvoice
+      summary: Edit draft invoice, add carrier cost lines, or handle post-issue adjustments
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice updated
+        "409":
+          description: Issued invoice lines are immutable
+  /invoices/{invoiceId}/issue:
+    post:
+      tags: [Billing]
+      operationId: issueInvoice
+      summary: Issue a draft invoice and snapshot BillingProfile (finance only)
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice issued
+  /invoices/{invoiceId}/settlements:
+    post:
+      tags: [Billing]
+      operationId: recordInvoiceSettlement
+      summary: Record a verified settlement and create an immutable receipt (finance only)
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Settlement and receipt created
+        "409":
+          description: Duplicate external reference or overpayment
+  /receipts/{receiptId}:
+    get:
+      tags: [Billing]
+      operationId: getReceipt
+      summary: View immutable payment receipt snapshot
+      parameters:
+        - name: receiptId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Receipt detail
+  /tickets:
+    get:
+      tags: [Support]
+      operationId: listSupportTickets
+      summary: List support tickets in company or assigned staff scope
+      responses:
+        "200":
+          description: Support tickets page
+    post:
+      tags: [Support]
+      operationId: createSupportTicket
+      summary: Open a new support ticket
+      responses:
+        "201":
+          description: Support ticket created
+  /tickets/{ticketId}:
+    get:
+      tags: [Support]
+      operationId: getSupportTicket
+      summary: View support ticket details and messages (internal notes staff-only)
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Support ticket detail
+    patch:
+      tags: [Support]
+      operationId: updateSupportTicket
+      summary: Update support ticket status or staff assignment
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Support ticket updated
+  /tickets/{ticketId}/messages:
+    post:
+      tags: [Support]
+      operationId: addSupportTicketMessage
+      summary: Post a public reply or staff internal note to a support ticket
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Message posted
+  /claims:
+    get:
+      tags: [Claims]
+      operationId: listClaims
+      summary: List cargo claims in actor scope
+      responses:
+        "200":
+          description: Claims page
+    post:
+      tags: [Claims]
+      operationId: createClaim
+      summary: Submit a shipment claim against active loss-sharing policy
+      responses:
+        "201":
+          description: Claim submitted
+  /claims/{claimId}:
+    get:
+      tags: [Claims]
+      operationId: getClaim
+      summary: View claim details, intake eligibility, and assessment calculation
+      parameters:
+        - name: claimId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Claim detail
+  /claims/{claimId}/messages:
+    post:
+      tags: [Claims]
+      operationId: addClaimMessage
+      summary: Post a public reply or staff internal note to a claim
+      parameters:
+        - name: claimId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Claim message posted
+  /claims/{claimId}/decision:
+    post:
+      tags: [Claims]
+      operationId: decideClaim
+      summary: Run operational review, loss-share assessment, distinct-approver decision, or settlement
+      parameters:
+        - name: claimId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Claim decision applied
+        "409":
+          description: Missing policy, self-approval attempted, or invalid workflow state
+  /loss-policies:
+    get:
+      tags: [Claims]
+      operationId: getActiveLossPolicy
+      summary: Retrieve active cargo loss-sharing policy version
+      responses:
+        "200":
+          description: Active loss policy (or null if unconfigured)
+    post:
+      tags: [Claims]
+      operationId: createLossPolicy
+      summary: Publish a new active cargo loss-sharing policy version (finance or config admin)
+      responses:
+        "201":
+          description: New loss policy version activated
+  /invoice-disputes:
+    get:
+      tags: [Billing]
+      operationId: listInvoiceDisputes
+      summary: List invoice disputes in actor scope
+      responses:
+        "200":
+          description: Invoice disputes page
+    post:
+      tags: [Billing]
+      operationId: createInvoiceDispute
+      summary: Submit a billing dispute against an issued invoice
+      responses:
+        "201":
+          description: Invoice dispute opened
+  /invoice-disputes/{disputeId}:
+    get:
+      tags: [Billing]
+      operationId: getInvoiceDispute
+      summary: Get invoice dispute detail and credit adjustment state
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice dispute detail
+  /invoice-disputes/{disputeId}/decision:
+    post:
+      tags: [Billing]
+      operationId: decideInvoiceDispute
+      summary: Review or approve/resolve an invoice dispute (distinct finance approver required for credits)
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice dispute updated
 components:
   securitySchemes:
     sessionCookie:

@@ -175,7 +175,7 @@ export default function HomeScreen() {
           showsVerticalScrollIndicator={false}
         >
           <Card variant="navy" style={styles.heroCard}>
-            <Badge label={online ? "R1 Connected Workspace" : "Offline"} />
+            <Badge label={online ? "Connected Workspace" : "Offline"} />
             <ThemedText type="title" style={styles.heroTitle}>
               ShipSwift Mobile
             </ThemedText>
