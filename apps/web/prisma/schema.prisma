@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client"
+  moduleFormat = "cjs"
   output   = "../src/generated/prisma"
 }
 
@@ -261,6 +262,33 @@ enum SettlementMethod {
   cheque
   manual_verified
   card
+  online_checkout
+}
+
+enum PaymentAttemptStatus {
+  pending
+  processing
+  succeeded
+  failed
+  expired
+  cancelled
+}
+
+enum RefundRequestStatus {
+  requested
+  under_review
+  pending_approval
+  approved
+  processing
+  succeeded
+  failed
+  declined
+}
+
+enum RefundTransactionStatus {
+  pending
+  succeeded
+  failed
 }
 
 enum SupportTicketStatus {
@@ -433,6 +461,11 @@ model User {
   createdDisputes         InvoiceDispute[]         @relation("InvoiceDisputeCreator")
   preparedDisputes        InvoiceDispute[]         @relation("InvoiceDisputePreparer")
   approvedDisputes        InvoiceDispute[]         @relation("InvoiceDisputeApprover")
+  initiatedPayments       PaymentAttempt[]         @relation("PaymentInitiator")
+  requestedRefunds        RefundRequest[]          @relation("RefundRequester")
+  preparedRefunds         RefundRequest[]          @relation("RefundPreparer")
+  approvedRefunds         RefundRequest[]          @relation("RefundApprover")
+  executedRefundTransactions RefundTransaction[]   @relation("RefundExecutor")
 
   @@map("user")
 }
@@ -539,6 +572,9 @@ model Company {
   claims           Claim[]
   supportTickets   SupportTicket[]
   invoiceDisputes  InvoiceDispute[]
+  paymentAttempts  PaymentAttempt[]
+  refundRequests   RefundRequest[]
+  refundTransactions RefundTransaction[]
 
   @@map("companies")
 }
@@ -1275,6 +1311,7 @@ model Invoice {
   totalMinor                 Int              @default(0) @map("total_minor")
   settledMinor               Int              @default(0) @map("settled_minor")
   creditedMinor              Int              @default(0) @map("credited_minor")
+  refundedMinor              Int              @default(0) @map("refunded_minor")
   estimatedCarrierCostMinor  Int              @default(0) @map("estimated_carrier_cost_minor")
   actualCarrierCostMinor     Int              @default(0) @map("actual_carrier_cost_minor")
   dueDate                    DateTime         @map("due_date")
@@ -1300,6 +1337,9 @@ model Invoice {
   disputes                   InvoiceDispute[]
   documents                  Document[]
   supportTickets             SupportTicket[]
+  paymentAttempts            PaymentAttempt[]
+  refundRequests             RefundRequest[]
+  refundTransactions         RefundTransaction[]
 
   @@unique([issuingEntity, invoiceNumber])
   @@index([companyId, status, createdAt])
@@ -1351,6 +1391,7 @@ model Settlement {
   evidenceDocument   Document?        @relation(fields: [evidenceDocumentId], references: [id], onDelete: SetNull)
   recordedBy         User             @relation("SettlementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   receipt            Receipt?
+  paymentAttempt     PaymentAttempt?
 
   @@unique([invoiceId, externalReference])
   @@index([companyId, settledAt])
@@ -1519,4 +1560,128 @@ model InvoiceDispute {
   @@index([companyId, status, createdAt])
   @@index([invoiceId])
   @@map("invoice_disputes")
+}
+
+model PaymentAttempt {
+  id                 String               @id @default(uuid()) @db.Uuid
+  reference          String               @unique
+  invoiceId          String               @map("invoice_id") @db.Uuid
+  companyId          String               @map("company_id") @db.Uuid
+  initiatedById      String               @map("initiated_by_id")
+  provider           String
+  providerAccountId  String               @map("provider_account_id")
+  providerSessionId  String               @map("provider_session_id")
+  providerPaymentId  String?              @map("provider_payment_id")
+  status             PaymentAttemptStatus @default(pending)
+  currency           String
+  amountMinor        Int                  @map("amount_minor")
+  refundedMinor      Int                  @default(0) @map("refunded_minor")
+  checkoutUrl        String               @map("checkout_url")
+  returnUrl          String               @map("return_url")
+  cancelUrl          String               @map("cancel_url")
+  failureCode        String?              @map("failure_code")
+  failureMessage     String?              @map("failure_message")
+  expiresAt          DateTime?            @map("expires_at")
+  settledAt          DateTime?            @map("settled_at")
+  settlementId       String?              @unique @map("settlement_id") @db.Uuid
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  invoice            Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company            Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  initiatedBy        User                 @relation("PaymentInitiator", fields: [initiatedById], references: [id], onDelete: Restrict)
+  settlement         Settlement?          @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+  events             PaymentEvent[]
+  refundRequests     RefundRequest[]
+  refundTransactions RefundTransaction[]
+
+  @@unique([provider, providerAccountId, providerSessionId], map: "payment_attempts_provider_session_id_account_key")
+  @@unique([provider, providerAccountId, providerPaymentId], map: "payment_attempts_provider_payment_id_account_key")
+  @@index([invoiceId, createdAt])
+  @@index([companyId, status, createdAt])
+  @@index([status, createdAt])
+  @@map("payment_attempts")
+}
+
+model PaymentEvent {
+  id               String          @id @default(uuid()) @db.Uuid
+  paymentAttemptId String?         @map("payment_attempt_id") @db.Uuid
+  provider         String
+  externalEventId  String          @map("external_event_id")
+  eventType        String          @map("event_type")
+  status           String
+  amountMinor      Int?            @map("amount_minor")
+  currency         String?
+  payload          Json
+  occurredAt       DateTime        @map("occurred_at")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  paymentAttempt   PaymentAttempt? @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, externalEventId])
+  @@index([paymentAttemptId, occurredAt])
+  @@map("payment_events")
+}
+
+model RefundRequest {
+  id                   String              @id @default(uuid()) @db.Uuid
+  reference            String              @unique
+  invoiceId            String              @map("invoice_id") @db.Uuid
+  companyId            String              @map("company_id") @db.Uuid
+  paymentAttemptId     String?             @map("payment_attempt_id") @db.Uuid
+  requestedById        String              @map("requested_by_id")
+  currency             String
+  requestedAmountMinor Int                 @map("requested_amount_minor")
+  approvedAmountMinor  Int                 @default(0) @map("approved_amount_minor")
+  refundedMinor        Int                 @default(0) @map("refunded_minor")
+  reason               String
+  status               RefundRequestStatus @default(requested)
+  decisionNote         String?             @map("decision_note")
+  preparedById         String?             @map("prepared_by_id")
+  preparedAt           DateTime?           @map("prepared_at")
+  approvedById         String?             @map("approved_by_id")
+  approvedAt           DateTime?           @map("approved_at")
+  decidedAt            DateTime?           @map("decided_at")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+  invoice              Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company              Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  paymentAttempt       PaymentAttempt?     @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
+  requestedBy          User                @relation("RefundRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  preparedBy           User?               @relation("RefundPreparer", fields: [preparedById], references: [id], onDelete: SetNull)
+  approvedBy           User?               @relation("RefundApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  transactions         RefundTransaction[]
+
+  @@index([companyId, status, createdAt])
+  @@index([invoiceId, status])
+  @@map("refund_requests")
+}
+
+model RefundTransaction {
+  id                String                  @id @default(uuid()) @db.Uuid
+  reference         String                  @unique
+  refundRequestId   String                  @map("refund_request_id") @db.Uuid
+  invoiceId         String                  @map("invoice_id") @db.Uuid
+  companyId         String                  @map("company_id") @db.Uuid
+  paymentAttemptId  String?                 @map("payment_attempt_id") @db.Uuid
+  provider          String
+  providerAccountId String                  @map("provider_account_id")
+  providerRefundId  String?                 @map("provider_refund_id")
+  currency          String
+  amountMinor       Int                     @map("amount_minor")
+  status            RefundTransactionStatus @default(pending)
+  failureCode       String?                 @map("failure_code")
+  failureMessage    String?                 @map("failure_message")
+  executedById      String?                 @map("executed_by_id")
+  settledAt         DateTime?               @map("settled_at")
+  createdAt         DateTime                @default(now()) @map("created_at")
+  updatedAt         DateTime                @updatedAt @map("updated_at")
+  refundRequest     RefundRequest           @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+  invoice           Invoice                 @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  company           Company                 @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  paymentAttempt    PaymentAttempt?         @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
+  executedBy        User?                   @relation("RefundExecutor", fields: [executedById], references: [id], onDelete: SetNull)
+
+  @@unique([provider, providerAccountId, providerRefundId], map: "refund_transactions_provider_refund_id_account_key")
+  @@index([refundRequestId, createdAt])
+  @@index([invoiceId, status])
+  @@map("refund_transactions")
 }
