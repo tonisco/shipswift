@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import {
   type ActorSessionContext,
@@ -13,6 +13,7 @@ import {
   ValidationError,
 } from "../../identity/domain/errors"
 import {
+  assertCheckoutAllowed,
   assertInvoiceDraftEditable,
   assertValidLossPolicyPercent,
   type ClaimType,
@@ -23,14 +24,23 @@ import {
   type InvoiceStatus,
   type InvoiceView,
   type LossPolicyView,
+  type PaymentAttemptView,
   projectClaimForActor,
   projectDisputeForActor,
   projectInvoiceForActor,
+  projectPaymentAttemptForActor,
+  projectRefundRequestForActor,
   type ReceiptView,
+  type RefundRequestView,
   type SettlementMethod,
   type SettlementView,
 } from "../domain/billing"
-import type { BillingListCursor, BillingRepository, InvoiceLineInput } from "./ports"
+import type {
+  BillingListCursor,
+  BillingRepository,
+  InvoiceLineInput,
+  PaymentGateway,
+} from "./ports"
 
 function hashPayload(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
@@ -820,6 +830,8 @@ export async function getBillingDashboardSummaryForActor(
   }[]
   readonly openClaims: number
   readonly openDisputes: number
+  readonly pendingPayments: number
+  readonly openRefunds: number
 }> {
   if (!actor || actor.staffRole === "config_admin") {
     return {
@@ -827,6 +839,8 @@ export async function getBillingDashboardSummaryForActor(
       outstandingByCurrency: [],
       openClaims: 0,
       openDisputes: 0,
+      pendingPayments: 0,
+      openRefunds: 0,
     }
   }
   const { isStaff, companyIds } = resolveScopeCompanies(actor)
@@ -836,7 +850,739 @@ export async function getBillingDashboardSummaryForActor(
       outstandingByCurrency: [],
       openClaims: 0,
       openDisputes: 0,
+      pendingPayments: 0,
+      openRefunds: 0,
     }
   }
   return repo.getDashboardBillingAggregatesForScope({ companyIds, isStaff })
+}
+
+export async function startInvoiceCheckoutForActor(
+  repo: BillingRepository,
+  gateway: PaymentGateway,
+  actor: ActorSessionContext | null,
+  input: {
+    readonly invoiceId: string
+    readonly amountMinor?: number
+    readonly appUrl: string
+    readonly portal?: "client" | "admin"
+    readonly idempotencyKey: string | null
+    readonly requestId: string
+  },
+): Promise<{ readonly paymentAttempt: PaymentAttemptView; readonly idempotentReplay: boolean }> {
+  const assured = assertSessionAssured(actor)
+  if (assured.staffRole !== "none") {
+    throw new AuthorizationError("Only authorized customer payers can start online checkout.")
+  }
+  if (!input.idempotencyKey || input.idempotencyKey.trim().length < 8) {
+    throw new ValidationError("Idempotency-Key header is required when starting payment checkout.")
+  }
+
+  const canonicalPayload = {
+    invoiceId: input.invoiceId,
+    amountMinor: input.amountMinor ?? null,
+  }
+  const requestHash = hashPayload(canonicalPayload)
+
+  const cached = await repo.checkCheckoutIdempotency({
+    invoiceId: input.invoiceId,
+    actorId: assured.userId,
+    idempotencyKey: input.idempotencyKey.trim(),
+    requestHash,
+  })
+  if (cached.hit) {
+    return {
+      paymentAttempt: projectPaymentAttemptForActor(cached.paymentAttempt, assured),
+      idempotentReplay: true,
+    }
+  }
+
+  const invoice = await repo.getInvoiceForCheckoutCheck(input.invoiceId)
+  if (!invoice) {
+    throw new NotFoundError("Invoice not found.")
+  }
+
+  const ownsCompany = findActiveMembership(assured, invoice.companyId) !== null
+  const isPayer = invoice.activePayerCompanyIds.some(
+    (cid) => findActiveMembership(assured, cid) !== null,
+  )
+  if (!ownsCompany && !isPayer) {
+    throw new AuthorizationError("You are not authorized to pay this invoice.")
+  }
+
+  const netPayable = Math.max(0, invoice.totalMinor - invoice.creditedMinor)
+  const netSettled = Math.max(0, invoice.settledMinor - invoice.refundedMinor)
+  const remainingBalanceMinor = Math.max(0, netPayable - netSettled)
+
+  const { checkoutAmountMinor } = assertCheckoutAllowed({
+    status: invoice.status,
+    remainingBalanceMinor,
+    requestedAmountMinor: input.amountMinor,
+  })
+
+  const paymentAttemptId = randomUUID()
+  const reference = generateBillingReference("PAY")
+  const baseUrl = input.appUrl.replace(/\/+$/, "")
+  const portalPrefix = input.portal === "admin" ? "admin" : "client"
+  const returnUrl = `${baseUrl}/${portalPrefix}/payments/${paymentAttemptId}/pending`
+  const cancelUrl = `${baseUrl}/${portalPrefix}/payments/${paymentAttemptId}/failed`
+
+  if (gateway.providerAccountId === "unconfigured")
+    throw new ConflictError(
+      "Online payments are not configured.",
+      "payment_provider_not_configured",
+    )
+  // Commit the idempotency result before making a network call.
+  const created = await repo.createPaymentAttemptAtomic({
+    paymentAttemptId,
+    reference,
+    invoiceId: invoice.id,
+    companyId: invoice.companyId,
+    initiatedById: assured.userId,
+    provider: gateway.provider,
+    providerAccountId: gateway.providerAccountId,
+    currency: invoice.currency,
+    amountMinor: checkoutAmountMinor,
+    returnUrl,
+    cancelUrl,
+    idempotencyKey: input.idempotencyKey.trim(),
+    requestHash,
+    requestId: input.requestId,
+  })
+
+  if (created.idempotentReplay)
+    return {
+      paymentAttempt: projectPaymentAttemptForActor(created.paymentAttempt, assured),
+      idempotentReplay: true,
+    }
+  let session
+  try {
+    session = await gateway.createCheckoutSession({
+      paymentAttemptId,
+      reference,
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      companyId: invoice.companyId,
+      customerEmail: invoice.billingEmail,
+      amountMinor: checkoutAmountMinor,
+      currency: invoice.currency,
+      returnUrl,
+      cancelUrl,
+      idempotencyKey: paymentAttemptId,
+    })
+  } catch (error) {
+    await repo.finishCheckout(paymentAttemptId, null)
+    throw error
+  }
+  const attempt = await repo.finishCheckout(paymentAttemptId, session)
+  return {
+    paymentAttempt: projectPaymentAttemptForActor(attempt, assured),
+    idempotentReplay: false,
+  }
+}
+
+export async function getPaymentAttemptForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+  paymentAttemptId: string,
+): Promise<PaymentAttemptView> {
+  const assured = assertSessionAssured(actor)
+  const attempt = await repo.findPaymentAttemptById(paymentAttemptId)
+  if (!attempt) {
+    throw new NotFoundError("Payment attempt not found.")
+  }
+  return projectPaymentAttemptForActor(attempt, assured)
+}
+
+export async function listPaymentAttemptsForInvoiceForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+  invoiceId: string,
+): Promise<readonly PaymentAttemptView[]> {
+  const assured = assertSessionAssured(actor)
+  await getInvoiceForActor(repo, assured, invoiceId)
+  const attempts = await repo.listPaymentAttemptsForInvoice(invoiceId)
+  return attempts.map((attempt) => projectPaymentAttemptForActor(attempt, assured))
+}
+
+export async function reconcilePaymentForFinance(
+  repo: BillingRepository,
+  resolveGateway: (provider: string, providerAccountId: string) => PaymentGateway,
+  actor: ActorSessionContext | null,
+  input: {
+    readonly paymentAttemptId: string
+    readonly requestId: string
+  },
+): Promise<{
+  readonly paymentAttempt: PaymentAttemptView
+  readonly unmatchedExceptionOpened: boolean
+}> {
+  const assured = assertSessionAssured(actor)
+  const existing = await repo.findPaymentAttemptById(input.paymentAttemptId)
+  if (!existing) {
+    throw new NotFoundError("Payment attempt not found.")
+  }
+  const finance = assertFinanceAssigned(assured, existing.companyId)
+  const gateway = resolveGateway(existing.provider, existing.providerAccountId)
+
+  const providerState = await gateway.fetchPaymentStatus({
+    paymentAttemptId: existing.id,
+    providerSessionId: existing.providerSessionId,
+    providerPaymentId: existing.providerPaymentId,
+  })
+
+  const applied = await repo.applyProviderPaymentEventAtomic({
+    source: "reconcile",
+    provider: existing.provider,
+    providerAccountId: gateway.providerAccountId,
+    externalEventId: `reconcile-${existing.id}-${input.requestId}`,
+    eventType: `reconcile.${providerState.status}`,
+    paymentAttemptId: existing.id,
+    providerSessionId: existing.providerSessionId,
+    providerPaymentId: providerState.providerPaymentId ?? existing.providerPaymentId,
+    targetStatus: providerState.status,
+    amountMinor: providerState.amountMinor ?? existing.amountMinor,
+    currency: providerState.currency ?? existing.currency,
+    failureCode: providerState.failureCode,
+    failureMessage: providerState.failureMessage,
+    occurredAt: providerState.settledAt ?? new Date(),
+    rawPayload: providerState.rawPayload,
+    actorId: finance.userId,
+    requestId: input.requestId,
+  })
+
+  const resolved = applied.paymentAttempt ?? (await repo.findPaymentAttemptById(existing.id))
+  if (!resolved) {
+    throw new NotFoundError("Payment attempt not found.")
+  }
+
+  return {
+    paymentAttempt: projectPaymentAttemptForActor(resolved, finance),
+    unmatchedExceptionOpened: applied.unmatchedExceptionOpened,
+  }
+}
+
+async function reconcileRefund(
+  repo: BillingRepository,
+  resolveGateway: (provider: string, providerAccountId: string) => PaymentGateway,
+  pendingTx: {
+    id: string
+    refundRequestId: string
+    provider: string
+    providerAccountId: string
+    providerRefundId: string
+    needsVerification?: boolean
+  },
+  actorId: string | null,
+  requestId: string,
+) {
+  const gateway = resolveGateway(pendingTx.provider, pendingTx.providerAccountId)
+  const statusRes = await gateway.fetchRefundStatus({
+    refundTransactionId: pendingTx.id,
+    providerRefundId: pendingTx.providerRefundId,
+  })
+  if (
+    statusRes.providerRefundId !== pendingTx.providerRefundId ||
+    (pendingTx.needsVerification && statusRes.linkedRefundTransactionId !== pendingTx.id) ||
+    (statusRes.linkedRefundTransactionId && statusRes.linkedRefundTransactionId !== pendingTx.id)
+  ) {
+    throw new ConflictError(
+      "The provider did not confirm this reference belongs to the original refund.",
+      "refund_reference_mismatch",
+    )
+  }
+  return repo.applyProviderRefundResultAtomic({
+    source: "reconcile",
+    provider: pendingTx.provider,
+    providerAccountId: gateway.providerAccountId,
+    externalEventId: `reconcile-rfd-${pendingTx.id}-${requestId}`,
+    eventType: `refund.${statusRes.status}`,
+    refundRequestId: pendingTx.refundRequestId,
+    refundTransactionId: pendingTx.id,
+    providerRefundId: statusRes.providerRefundId,
+    targetStatus: statusRes.status,
+    amountMinor: statusRes.amountMinor,
+    currency: statusRes.currency,
+    failureCode: statusRes.failureCode,
+    failureMessage: statusRes.failureMessage,
+    occurredAt: statusRes.settledAt ?? new Date(),
+    rawPayload: statusRes.rawPayload,
+    actorId: actorId,
+    requestId: requestId,
+  })
+}
+
+export async function reconcilePendingPaymentsSweep(
+  repo: BillingRepository,
+  resolveGateway: (provider: string, providerAccountId: string) => PaymentGateway,
+  options: { readonly limit?: number } = {},
+): Promise<{ readonly checked: number; readonly updated: number }> {
+  const ids = await repo.listPendingPaymentAttemptIds(options.limit ?? 25)
+  let updated = 0
+  for (const id of ids) {
+    const attempt = await repo.findPaymentAttemptById(id)
+    if (!attempt) continue
+    try {
+      const gateway = resolveGateway(attempt.provider, attempt.providerAccountId)
+      const state = await gateway.fetchPaymentStatus({
+        paymentAttemptId: attempt.id,
+        providerSessionId: attempt.providerSessionId,
+        providerPaymentId: attempt.providerPaymentId,
+      })
+      if (state.status !== attempt.status) {
+        const res = await repo.applyProviderPaymentEventAtomic({
+          source: "reconcile",
+          provider: attempt.provider,
+          providerAccountId: gateway.providerAccountId,
+          externalEventId: `worker-reconcile-${attempt.id}-${state.status}-${Date.now()}`,
+          eventType: `reconcile.${state.status}`,
+          paymentAttemptId: attempt.id,
+          providerSessionId: attempt.providerSessionId,
+          providerPaymentId: state.providerPaymentId ?? attempt.providerPaymentId,
+          targetStatus: state.status,
+          amountMinor: state.amountMinor ?? attempt.amountMinor,
+          currency: state.currency ?? attempt.currency,
+          failureCode: state.failureCode,
+          failureMessage: state.failureMessage,
+          occurredAt: state.settledAt ?? new Date(),
+          rawPayload: state.rawPayload,
+          actorId: null,
+          requestId: randomUUID(),
+        })
+        if (res.paymentAttempt) updated += 1
+      }
+    } catch {
+      // Transient provider errors leave pending attempts for the next sweep
+    }
+  }
+  const refunds = await repo.listPendingRefunds(options.limit ?? 25)
+  for (const refund of refunds) {
+    try {
+      const result = await reconcileRefund(repo, resolveGateway, refund, null, randomUUID())
+      if (result.refund && result.refund.status !== "processing") updated++
+    } catch {
+      // A provider outage must not release the reservation or stop the rest of the batch.
+    }
+  }
+  return { checked: ids.length + refunds.length, updated }
+}
+
+export async function handlePaymentWebhook(
+  repo: BillingRepository,
+  gateway: PaymentGateway,
+  input: {
+    readonly rawBody: string
+    readonly headers: Headers
+    readonly requestId: string
+  },
+): Promise<{
+  readonly received: boolean
+  readonly duplicate: boolean
+  readonly unmatchedExceptionOpened?: boolean
+}> {
+  const event = gateway.verifyAndParseWebhook({
+    rawBody: input.rawBody,
+    headers: input.headers,
+  })
+
+  if (event.kind === "ignored") {
+    return { received: true, duplicate: false }
+  }
+
+  if (event.kind === "refund") {
+    const res = await repo.applyProviderRefundResultAtomic({
+      source: "webhook",
+      provider: event.provider,
+      providerAccountId: gateway.providerAccountId,
+      externalEventId: event.externalEventId,
+      eventType: event.eventType,
+      refundRequestId: event.refundRequestId,
+      refundTransactionId: event.refundTransactionId,
+      providerRefundId: event.providerRefundId,
+      targetStatus: event.refundStatus ?? "pending",
+      amountMinor: event.amountMinor,
+      currency: event.currency,
+      failureCode: event.failureCode,
+      failureMessage: event.failureMessage,
+      occurredAt: event.occurredAt,
+      rawPayload: event.rawPayload,
+      actorId: null,
+      requestId: input.requestId,
+    })
+    return { received: true, duplicate: res.duplicateWebhook }
+  }
+
+  const res = await repo.applyProviderPaymentEventAtomic({
+    source: "webhook",
+    provider: event.provider,
+    providerAccountId: gateway.providerAccountId,
+    externalEventId: event.externalEventId,
+    eventType: event.eventType,
+    paymentAttemptId: event.paymentAttemptId,
+    providerSessionId: event.providerSessionId,
+    providerPaymentId: event.providerPaymentId,
+    targetStatus: event.paymentStatus ?? "pending",
+    amountMinor: event.amountMinor,
+    currency: event.currency,
+    failureCode: event.failureCode,
+    failureMessage: event.failureMessage,
+    occurredAt: event.occurredAt,
+    rawPayload: event.rawPayload,
+    actorId: null,
+    requestId: input.requestId,
+  })
+
+  return {
+    received: true,
+    duplicate: res.duplicateWebhook,
+    unmatchedExceptionOpened: res.unmatchedExceptionOpened,
+  }
+}
+
+export async function createRefundRequestForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+  input: {
+    readonly invoiceId: string
+    readonly paymentAttemptId?: string | null
+    readonly requestedAmountMinor: number
+    readonly offlineSettlement?: boolean
+    readonly reason: string
+    readonly idempotencyKey: string | null
+    readonly requestId: string
+  },
+): Promise<{ readonly refund: RefundRequestView; readonly idempotentReplay: boolean }> {
+  const assured = assertSessionAssured(actor)
+  if (assured.staffRole !== "none") {
+    throw new AuthorizationError("Customers must submit refund requests from the workspace.")
+  }
+
+  const invoice = await getInvoiceForActor(repo, assured, input.invoiceId)
+  if (input.offlineSettlement && input.paymentAttemptId)
+    throw new ValidationError("Select a single payment source.")
+
+  const requestHash = input.idempotencyKey
+    ? hashPayload({
+        invoiceId: input.invoiceId,
+        paymentAttemptId: input.paymentAttemptId ?? null,
+        ...(input.offlineSettlement ? { offlineSettlement: true } : {}),
+        requestedAmountMinor: input.requestedAmountMinor,
+        reason: input.reason.trim(),
+      })
+    : null
+
+  const res = await repo.createRefundRequestAtomic({
+    invoiceId: invoice.id,
+    paymentAttemptId: input.paymentAttemptId ?? null,
+    requestedAmountMinor: input.requestedAmountMinor,
+    offlineSettlement: input.offlineSettlement,
+    reason: input.reason.trim(),
+    actorId: assured.userId,
+    idempotencyKey: input.idempotencyKey,
+    requestHash,
+    requestId: input.requestId,
+  })
+
+  return {
+    refund: projectRefundRequestForActor(res.refund, assured),
+    idempotentReplay: res.idempotentReplay,
+  }
+}
+
+export async function listRefundSourcesForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+) {
+  const { items } = await listInvoicesForActor(repo, actor, { limit: 50 })
+  const captures = await repo.listCapturedPayments(items.map((inv) => inv.id))
+  return items.flatMap((inv) => {
+    const sources: {
+      id: string
+      invoiceNumber: string
+      currency: string
+      paymentAttemptId: string | null
+      paymentReference: string
+      refundableBalanceMinor: number
+    }[] = []
+    const invoice = { id: inv.id, invoiceNumber: inv.invoiceNumber, currency: inv.currency }
+    let offline = inv.refundableBalanceMinor
+    for (const capture of captures) {
+      if (capture.invoiceId !== inv.id) continue
+      const balance = capture.amountMinor - capture.refundedMinor
+      if (capture.settlementId) offline -= balance
+      else if (capture.failureCode !== "unmatched_settlement") continue
+      if (balance > 0)
+        sources.push({
+          ...invoice,
+          paymentAttemptId: capture.id,
+          paymentReference: capture.reference,
+          refundableBalanceMinor: balance,
+        })
+    }
+    if (offline > 0)
+      sources.push({
+        ...invoice,
+        paymentAttemptId: null,
+        paymentReference: "Offline settlement",
+        refundableBalanceMinor: offline,
+      })
+    return sources
+  })
+}
+
+export async function listRefundsForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+  options: {
+    readonly invoiceId?: string
+    readonly limit?: number
+    readonly cursor?: string | null
+  } = {},
+): Promise<{ readonly items: readonly RefundRequestView[]; readonly nextCursor: string | null }> {
+  const scope = resolveScopeCompanies(actor)
+  if (scope.companyIds.length === 0) {
+    return { items: [], nextCursor: null }
+  }
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100)
+  const cursor = options.cursor ? decodeCursor(options.cursor) : null
+  const result = await repo.listRefundsForScope({
+    companyIds: scope.companyIds,
+    isStaff: scope.isStaff,
+    invoiceId: options.invoiceId,
+    limit,
+    cursor,
+  })
+  return {
+    items: result.items.map((r) => projectRefundRequestForActor(r, scope.assured)),
+    nextCursor: result.nextCursor,
+  }
+}
+
+export async function getRefundForActor(
+  repo: BillingRepository,
+  actor: ActorSessionContext | null,
+  refundId: string,
+): Promise<RefundRequestView> {
+  const assured = assertSessionAssured(actor)
+  const refund = await repo.findRefundById(refundId)
+  if (!refund) {
+    throw new NotFoundError("Refund request not found.")
+  }
+  return projectRefundRequestForActor(refund, assured)
+}
+
+export async function decideRefundForFinance(
+  repo: BillingRepository,
+  resolveGateway: (provider: string, providerAccountId: string) => PaymentGateway,
+  actor: ActorSessionContext | null,
+  refundId: string,
+  input:
+    | {
+        readonly action: "prepare"
+        readonly approvedAmountMinor: number
+        readonly decisionNote: string
+        readonly requestId: string
+      }
+    | {
+        readonly action: "approve"
+        readonly decisionNote: string
+        readonly expectedApprovedAmountMinor?: number
+        readonly idempotencyKey: string | null
+        readonly requestId: string
+      }
+    | {
+        readonly action: "decline"
+        readonly decisionNote: string
+        readonly requestId: string
+      }
+    | {
+        readonly action: "reconcile"
+        readonly providerRefundId?: string
+        readonly decisionNote?: string
+        readonly requestId: string
+      },
+): Promise<{ readonly refund: RefundRequestView; readonly idempotentReplay: boolean }> {
+  const assured = assertSessionAssured(actor)
+  const existing = await repo.findRefundById(refundId)
+  if (!existing) {
+    throw new NotFoundError("Refund request not found.")
+  }
+  const finance = assertFinanceAssigned(assured, existing.companyId)
+
+  if (input.action === "prepare") {
+    const prepared = await repo.prepareRefundAtomic({
+      refundId: existing.id,
+      approvedAmountMinor: input.approvedAmountMinor,
+      decisionNote: input.decisionNote.trim(),
+      actorId: finance.userId,
+      requestId: input.requestId,
+    })
+    return { refund: projectRefundRequestForActor(prepared, finance), idempotentReplay: false }
+  }
+
+  if (input.action === "decline") {
+    const declined = await repo.declineRefundAtomic({
+      refundId: existing.id,
+      decisionNote: input.decisionNote.trim(),
+      actorId: finance.userId,
+      requestId: input.requestId,
+    })
+    return { refund: projectRefundRequestForActor(declined, finance), idempotentReplay: false }
+  }
+
+  if (input.action === "reconcile") {
+    const pendingTx = existing.transactions.find((t) => t.status === "pending")
+    if (!pendingTx)
+      return { refund: projectRefundRequestForActor(existing, finance), idempotentReplay: false }
+    const providerRefundId = pendingTx.providerRefundId ?? input.providerRefundId
+    if (!providerRefundId)
+      throw new ConflictError(
+        "Awaiting a verified provider refund reference. Funds remain reserved.",
+        "refund_outcome_unknown",
+      )
+    const applied = await reconcileRefund(
+      repo,
+      resolveGateway,
+      {
+        ...pendingTx,
+        refundRequestId: existing.id,
+        providerRefundId,
+        needsVerification: !pendingTx.providerRefundId,
+      },
+      finance.userId,
+      input.requestId,
+    )
+    return {
+      refund: projectRefundRequestForActor(applied.refund ?? existing, finance),
+      idempotentReplay: false,
+    }
+  }
+
+  // Two-person approval + reservation + provider execution
+  const requestHash = input.idempotencyKey
+    ? hashPayload({
+        refundId: existing.id,
+        action: "approve",
+        decisionNote: input.decisionNote.trim(),
+        expectedApprovedAmountMinor: input.expectedApprovedAmountMinor ?? null,
+      })
+    : null
+
+  // Fail before reserving if the original merchant credentials are unavailable.
+  if (existing.status === "under_review" && existing.paymentAttemptId) {
+    const original = await repo.findPaymentAttemptById(existing.paymentAttemptId)
+    if (!original) throw new NotFoundError("Original payment not found.")
+    resolveGateway(original.provider, original.providerAccountId)
+  }
+  const reservation = await repo.reserveApprovedRefundForExecutionAtomic({
+    refundId: existing.id,
+    expectedApprovedAmountMinor: input.expectedApprovedAmountMinor,
+    decisionNote: input.decisionNote.trim(),
+    fallbackProviderAccountId: "manual-finance-refund",
+    actorId: finance.userId,
+    idempotencyKey: input.idempotencyKey,
+    requestHash,
+    requestId: input.requestId,
+  })
+
+  if (reservation.idempotentReplay || !reservation.transactionId) {
+    return {
+      refund: projectRefundRequestForActor(reservation.refund, finance),
+      idempotentReplay: reservation.idempotentReplay,
+    }
+  }
+
+  if (!reservation.paymentAttemptId) {
+    const manualApplied = await repo.applyProviderRefundResultAtomic({
+      source: "execution",
+      provider: "manual",
+      providerAccountId: "manual-finance-refund",
+      externalEventId: `manual-rfd-${reservation.transactionId}-succeeded`,
+      eventType: "refund.succeeded",
+      refundRequestId: reservation.refund.id,
+      refundTransactionId: reservation.transactionId,
+      providerRefundId: `manual-${reservation.transactionId}`,
+      targetStatus: "succeeded",
+      amountMinor: reservation.approvedAmountMinor,
+      currency: reservation.currency,
+      failureCode: null,
+      failureMessage: null,
+      occurredAt: new Date(),
+      rawPayload: { mode: "manual_finance_refund" },
+      actorId: finance.userId,
+      requestId: input.requestId,
+    })
+    return {
+      refund: projectRefundRequestForActor(manualApplied.refund ?? reservation.refund, finance),
+      idempotentReplay: false,
+    }
+  }
+
+  if (!reservation.provider || !reservation.providerPaymentId || !reservation.providerAccountId)
+    throw new ConflictError("Payment provider reference is missing.", "payment_reference_missing")
+  const gateway = resolveGateway(reservation.provider, reservation.providerAccountId)
+  let providerRefund
+
+  try {
+    providerRefund = await gateway.createRefund({
+      refundRequestId: reservation.refund.id,
+      refundTransactionId: reservation.transactionId,
+      paymentAttemptId: reservation.paymentAttemptId,
+      providerPaymentId: reservation.providerPaymentId,
+      amountMinor: reservation.approvedAmountMinor,
+      currency: reservation.currency,
+      reason: reservation.refund.reason,
+      idempotencyKey: reservation.transactionId,
+    })
+  } catch {
+    const message = "Provider outcome unknown. Funds remain reserved pending confirmation."
+    const pending = await repo.applyProviderRefundResultAtomic({
+      source: "execution",
+      provider: reservation.provider,
+      providerAccountId: gateway.providerAccountId,
+      externalEventId: `exec-rfd-${reservation.transactionId}-unknown`,
+      eventType: "refund.pending",
+      refundRequestId: reservation.refund.id,
+      refundTransactionId: reservation.transactionId,
+      providerRefundId: null,
+      targetStatus: "pending",
+      amountMinor: reservation.approvedAmountMinor,
+      currency: reservation.currency,
+      failureCode: "refund_outcome_unknown",
+      failureMessage: message,
+      occurredAt: new Date(),
+      rawPayload: { error: message },
+      actorId: finance.userId,
+      requestId: input.requestId,
+    })
+
+    return {
+      refund: projectRefundRequestForActor(pending.refund ?? reservation.refund, finance),
+      idempotentReplay: false,
+    }
+  }
+  const applied = await repo.applyProviderRefundResultAtomic({
+    source: "execution",
+    provider: reservation.provider,
+    providerAccountId: gateway.providerAccountId,
+    externalEventId: `exec-rfd-${reservation.transactionId}-${providerRefund.status}`,
+    eventType: `refund.${providerRefund.status}`,
+    refundRequestId: reservation.refund.id,
+    refundTransactionId: reservation.transactionId,
+    providerRefundId: providerRefund.providerRefundId,
+    targetStatus: providerRefund.status,
+    amountMinor: providerRefund.amountMinor,
+    currency: providerRefund.currency,
+    failureCode: providerRefund.failureCode,
+    failureMessage: providerRefund.failureMessage,
+    occurredAt: providerRefund.settledAt ?? new Date(),
+    rawPayload: providerRefund.rawPayload,
+    actorId: finance.userId,
+    requestId: input.requestId,
+  })
+
+  return {
+    refund: projectRefundRequestForActor(applied.refund ?? reservation.refund, finance),
+    idempotentReplay: false,
+  }
 }
