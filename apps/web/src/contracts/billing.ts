@@ -9,13 +9,15 @@ export const INVOICE_LINE_KINDS = [
   "credit",
 ] as const
 
-export const SETTLEMENT_METHODS = [
+export const MANUAL_SETTLEMENT_METHODS = [
   "bank_transfer",
   "wire",
   "cheque",
   "manual_verified",
   "card",
 ] as const
+
+export const SETTLEMENT_METHODS = [...MANUAL_SETTLEMENT_METHODS, "online_checkout"] as const
 
 export const SUPPORT_TICKET_STATUSES = [
   "open",

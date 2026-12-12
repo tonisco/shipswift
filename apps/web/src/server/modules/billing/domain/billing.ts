@@ -10,7 +10,21 @@ import { AuthorizationError, ConflictError, ValidationError } from "../../identi
 
 export type InvoiceStatus = "draft" | "issued" | "partially_paid" | "paid" | "void"
 export type InvoiceLineKind = "customer_charge" | "carrier_cost" | "surcharge" | "credit"
-export type SettlementMethod = "bank_transfer" | "wire" | "cheque" | "manual_verified" | "card"
+export type SettlementMethod =
+  "bank_transfer" | "wire" | "cheque" | "manual_verified" | "card" | "online_checkout"
+export type PaymentProviderName = "stripe" | "paystack" | "flutterwave" | "sandbox"
+export type PaymentAttemptStatus =
+  "pending" | "processing" | "succeeded" | "failed" | "expired" | "cancelled"
+export type RefundRequestStatus =
+  | "requested"
+  | "under_review"
+  | "pending_approval"
+  | "approved"
+  | "processing"
+  | "succeeded"
+  | "failed"
+  | "declined"
+export type RefundTransactionStatus = "pending" | "succeeded" | "failed"
 export type ClaimType =
   "delivery_delay" | "damaged_cargo" | "missing_cargo" | "billing_concern" | "other"
 export type ClaimStatus =
@@ -30,6 +44,9 @@ export const BILLING_EVENT_TYPES = {
   NOTIFY_SETTLEMENT_RECORDED: "billing.notify_settlement_recorded",
   NOTIFY_CLAIM_UPDATED: "billing.notify_claim_updated",
   NOTIFY_DISPUTE_DECIDED: "billing.notify_dispute_decided",
+  NOTIFY_PAYMENT_SUCCEEDED: "payments.notify_payment_succeeded",
+  NOTIFY_PAYMENT_FAILED: "payments.notify_payment_failed",
+  NOTIFY_REFUND_UPDATED: "payments.notify_refund_updated",
 } as const
 
 export interface InvoiceLineInternal {
@@ -114,6 +131,7 @@ export interface InvoiceInternal {
   readonly totalMinor: number
   readonly settledMinor: number
   readonly creditedMinor: number
+  readonly refundedMinor?: number
   readonly estimatedCarrierCostMinor: number
   readonly actualCarrierCostMinor: number
   readonly dueDate: Date
@@ -143,7 +161,10 @@ export interface InvoiceView {
   readonly totalMinor: number
   readonly settledMinor: number
   readonly creditedMinor: number
+  readonly refundedMinor: number
+  readonly netSettledMinor: number
   readonly remainingBalanceMinor: number
+  readonly refundableBalanceMinor: number
   readonly estimatedCarrierCostMinor?: number
   readonly actualCarrierCostMinor?: number
   readonly marginMinor?: number
@@ -293,7 +314,9 @@ export interface InvoiceDisputeView {
   readonly updatedAt: Date
 }
 
-export function generateBillingReference(prefix: "INV" | "STL" | "RCT" | "CLM" | "DSP"): string {
+export function generateBillingReference(
+  prefix: "INV" | "STL" | "RCT" | "CLM" | "DSP" | "PAY" | "RFD" | "RFX",
+): string {
   return `${prefix}-${randomBytes(4).toString("hex").toUpperCase()}`
 }
 
@@ -325,6 +348,7 @@ export function computeInvoiceAmounts(input: {
     readonly approvedAt?: Date | null
   }[]
   readonly settledMinor: number
+  readonly refundedMinor?: number
   readonly customerApprovalContext?: {
     readonly customerApprovalRequired: boolean
     readonly customerApprovedAt: Date | null
@@ -332,6 +356,7 @@ export function computeInvoiceAmounts(input: {
 }): {
   readonly totalMinor: number
   readonly creditedMinor: number
+  readonly netSettledMinor: number
   readonly actualCarrierCostMinor: number
   readonly remainingBalanceMinor: number
 } {
@@ -360,14 +385,40 @@ export function computeInvoiceAmounts(input: {
 
   const totalMinor = Math.max(0, customerGrossMinor)
   const netCustomerPayable = Math.max(0, totalMinor - creditedMinor)
-  const remainingBalanceMinor = Math.max(0, netCustomerPayable - input.settledMinor)
+  const netSettledMinor = Math.max(0, input.settledMinor - (input.refundedMinor ?? 0))
+  const remainingBalanceMinor = Math.max(0, netCustomerPayable - netSettledMinor)
 
   return {
     totalMinor,
     creditedMinor,
+    netSettledMinor,
     actualCarrierCostMinor,
     remainingBalanceMinor,
   }
+}
+
+export function resolveInvoiceStatusAfterBalanceChange(input: {
+  readonly currentStatus: InvoiceStatus
+  readonly totalMinor: number
+  readonly creditedMinor: number
+  readonly settledMinor: number
+  readonly refundedMinor: number
+}): {
+  readonly nextStatus: InvoiceStatus
+  readonly remainingBalanceMinor: number
+  readonly netSettledMinor: number
+} {
+  const netPayable = Math.max(0, input.totalMinor - input.creditedMinor)
+  const netSettledMinor = Math.max(0, input.settledMinor - input.refundedMinor)
+  const remainingBalanceMinor = Math.max(0, netPayable - netSettledMinor)
+
+  if (input.currentStatus === "draft" || input.currentStatus === "void") {
+    return { nextStatus: input.currentStatus, remainingBalanceMinor, netSettledMinor }
+  }
+
+  const nextStatus: InvoiceStatus =
+    remainingBalanceMinor === 0 ? "paid" : netSettledMinor > 0 ? "partially_paid" : "issued"
+  return { nextStatus, remainingBalanceMinor, netSettledMinor }
 }
 
 export function assertInvoiceDraftEditable(status: InvoiceStatus): void {
@@ -563,8 +614,10 @@ export function projectInvoiceForActor(
     throw new AuthorizationError("This staff role cannot access invoices.")
   }
 
+  const refundedMinor = invoice.refundedMinor ?? 0
   const netPayable = Math.max(0, invoice.totalMinor - invoice.creditedMinor)
-  const remainingBalanceMinor = Math.max(0, netPayable - invoice.settledMinor)
+  const netSettledMinor = Math.max(0, invoice.settledMinor - refundedMinor)
+  const remainingBalanceMinor = Math.max(0, netPayable - netSettledMinor)
   const marginMinor = netPayable - invoice.actualCarrierCostMinor
 
   return {
@@ -581,7 +634,10 @@ export function projectInvoiceForActor(
     totalMinor: invoice.totalMinor,
     settledMinor: invoice.settledMinor,
     creditedMinor: invoice.creditedMinor,
+    refundedMinor,
+    netSettledMinor,
     remainingBalanceMinor,
+    refundableBalanceMinor: netSettledMinor,
     ...(isFinance
       ? {
           estimatedCarrierCostMinor: invoice.estimatedCarrierCostMinor,
@@ -726,5 +782,359 @@ export function projectDisputeForActor(
     decidedAt: dispute.decidedAt,
     createdAt: dispute.createdAt,
     updatedAt: dispute.updatedAt,
+  }
+}
+
+export interface PaymentEventView {
+  readonly id: string
+  readonly provider: string
+  readonly externalEventId: string
+  readonly eventType: string
+  readonly status: string
+  readonly amountMinor: number | null
+  readonly currency: string | null
+  readonly occurredAt: Date
+}
+
+export interface PaymentAttemptInternal {
+  readonly id: string
+  readonly reference: string
+  readonly invoiceId: string
+  readonly invoiceNumber: string | null
+  readonly companyId: string
+  readonly companyName: string | null
+  readonly initiatedById: string
+  readonly provider: string
+  readonly providerAccountId: string
+  readonly providerSessionId: string
+  readonly providerPaymentId: string | null
+  readonly status: PaymentAttemptStatus
+  readonly currency: string
+  readonly amountMinor: number
+  readonly refundedMinor: number
+  readonly checkoutUrl: string
+  readonly returnUrl: string
+  readonly cancelUrl: string
+  readonly failureCode: string | null
+  readonly failureMessage: string | null
+  readonly expiresAt: Date | null
+  readonly settledAt: Date | null
+  readonly settlementId: string | null
+  readonly receiptId: string | null
+  readonly receiptReference: string | null
+  readonly activePayerCompanyIds: readonly string[]
+  readonly events: readonly PaymentEventView[]
+  readonly createdAt: Date
+  readonly updatedAt: Date
+}
+
+export interface PaymentAttemptView {
+  readonly id: string
+  readonly reference: string
+  readonly invoiceId: string
+  readonly invoiceNumber: string | null
+  readonly companyId: string
+  readonly companyName: string | null
+  readonly provider: string
+  readonly providerAccountId: string
+  readonly providerSessionId: string
+  readonly providerPaymentId: string | null
+  readonly status: PaymentAttemptStatus
+  readonly currency: string
+  readonly amountMinor: number
+  readonly refundedMinor: number
+  readonly refundableRemainingMinor: number
+  readonly checkoutUrl: string
+  readonly failureCode: string | null
+  readonly failureMessage: string | null
+  readonly expiresAt: Date | null
+  readonly settledAt: Date | null
+  readonly settlementId: string | null
+  readonly receiptId: string | null
+  readonly receiptReference: string | null
+  readonly events: readonly PaymentEventView[]
+  readonly createdAt: Date
+  readonly updatedAt: Date
+}
+
+export interface RefundTransactionView {
+  readonly id: string
+  readonly reference: string
+  readonly provider: string
+  readonly providerAccountId: string
+  readonly providerRefundId: string | null
+  readonly currency: string
+  readonly amountMinor: number
+  readonly status: RefundTransactionStatus
+  readonly failureCode: string | null
+  readonly failureMessage: string | null
+  readonly settledAt: Date | null
+  readonly createdAt: Date
+}
+
+export interface RefundRequestInternal {
+  readonly id: string
+  readonly reference: string
+  readonly invoiceId: string
+  readonly invoiceNumber: string | null
+  readonly companyId: string
+  readonly companyName: string | null
+  readonly paymentAttemptId: string | null
+  readonly paymentAttemptReference: string | null
+  readonly requestedById: string
+  readonly currency: string
+  readonly requestedAmountMinor: number
+  readonly approvedAmountMinor: number
+  readonly refundedMinor: number
+  readonly reason: string
+  readonly status: RefundRequestStatus
+  readonly decisionNote: string | null
+  readonly preparedById: string | null
+  readonly preparedAt: Date | null
+  readonly approvedById: string | null
+  readonly approvedAt: Date | null
+  readonly decidedAt: Date | null
+  readonly activePayerCompanyIds: readonly string[]
+  readonly transactions: readonly RefundTransactionView[]
+  readonly createdAt: Date
+  readonly updatedAt: Date
+}
+
+export interface RefundRequestView {
+  readonly id: string
+  readonly reference: string
+  readonly invoiceId: string
+  readonly invoiceNumber: string | null
+  readonly companyId: string
+  readonly companyName: string | null
+  readonly paymentAttemptId: string | null
+  readonly paymentAttemptReference: string | null
+  readonly currency: string
+  readonly requestedAmountMinor: number
+  readonly approvedAmountMinor: number
+  readonly refundedMinor: number
+  readonly reason: string
+  readonly status: RefundRequestStatus
+  readonly decisionNote: string | null
+  readonly preparedById?: string | null
+  readonly preparedAt: Date | null
+  readonly approvedById?: string | null
+  readonly approvedAt: Date | null
+  readonly decidedAt: Date | null
+  readonly transactions: readonly RefundTransactionView[]
+  readonly createdAt: Date
+  readonly updatedAt: Date
+}
+
+export function assertCheckoutAllowed(input: {
+  readonly status: InvoiceStatus
+  readonly remainingBalanceMinor: number
+  readonly requestedAmountMinor?: number
+}): { readonly checkoutAmountMinor: number } {
+  if (input.status === "draft" || input.status === "void") {
+    throw new ConflictError(
+      `Cannot start online checkout for a ${input.status} invoice.`,
+      "invoice_not_payable",
+    )
+  }
+  if (input.status === "paid" || input.remainingBalanceMinor <= 0) {
+    throw new ConflictError("Invoice is already fully settled.", "invoice_already_paid")
+  }
+
+  const checkoutAmountMinor = input.requestedAmountMinor ?? input.remainingBalanceMinor
+  if (checkoutAmountMinor <= 0) {
+    throw new ValidationError("Checkout amount must be greater than zero.", {
+      amountMinor: ["Enter a positive payment amount."],
+    })
+  }
+  if (checkoutAmountMinor > input.remainingBalanceMinor) {
+    throw new ConflictError(
+      `Payment amount (${checkoutAmountMinor}) exceeds remaining invoice balance (${input.remainingBalanceMinor}).`,
+      "checkout_exceeds_balance",
+    )
+  }
+
+  return { checkoutAmountMinor }
+}
+
+export function shouldTransitionPaymentStatus(
+  current: PaymentAttemptStatus,
+  incoming: PaymentAttemptStatus,
+): boolean {
+  if (current === incoming) {
+    return false
+  }
+  if (current === "succeeded") {
+    // Delayed failure/expiry events never revert a confirmed payment capture.
+    return false
+  }
+  if (incoming === "succeeded") {
+    // A delayed settlement event can finalize even if a local attempt previously timed out.
+    return true
+  }
+  if (current === "pending") {
+    return (
+      incoming === "processing" ||
+      incoming === "failed" ||
+      incoming === "expired" ||
+      incoming === "cancelled"
+    )
+  }
+  if (current === "processing") {
+    return incoming === "failed" || incoming === "expired" || incoming === "cancelled"
+  }
+  return false
+}
+
+export function computeRefundAvailability(input: {
+  readonly invoiceSettledMinor: number
+  readonly invoiceRefundedMinor: number
+  readonly invoiceReservedRefundMinor: number
+  readonly attemptCapturedMinor?: number | null
+  readonly attemptRefundedMinor?: number | null
+  readonly attemptReservedRefundMinor?: number | null
+}): {
+  readonly invoiceAvailableMinor: number
+  readonly attemptAvailableMinor: number | null
+  readonly availableMinor: number
+} {
+  const invoiceAvailableMinor = Math.max(
+    0,
+    input.invoiceSettledMinor - input.invoiceRefundedMinor - input.invoiceReservedRefundMinor,
+  )
+
+  if (typeof input.attemptCapturedMinor === "number") {
+    const attemptAvailableMinor = Math.max(
+      0,
+      input.attemptCapturedMinor -
+        (input.attemptRefundedMinor ?? 0) -
+        (input.attemptReservedRefundMinor ?? 0),
+    )
+    return {
+      invoiceAvailableMinor,
+      attemptAvailableMinor,
+      availableMinor: Math.min(invoiceAvailableMinor, attemptAvailableMinor),
+    }
+  }
+
+  return {
+    invoiceAvailableMinor,
+    attemptAvailableMinor: null,
+    availableMinor: invoiceAvailableMinor,
+  }
+}
+
+export function assertRefundAmountAvailable(input: {
+  readonly amountMinor: number
+  readonly availableMinor: number
+}): void {
+  if (input.amountMinor <= 0) {
+    throw new ValidationError("Refund amount must be positive.")
+  }
+  if (input.amountMinor > input.availableMinor) {
+    throw new ConflictError(
+      `Requested refund (${input.amountMinor}) exceeds available refundable balance (${input.availableMinor}).`,
+      "refund_exceeds_available_balance",
+    )
+  }
+}
+
+function assertActorCanReadCompanyOrPayer(
+  record: { readonly companyId: string; readonly activePayerCompanyIds: readonly string[] },
+  actor: ActorSessionContext | null,
+  resourceLabel: string,
+): { readonly assured: ActorSessionContext; readonly isStaff: boolean } {
+  const assured = assertSessionAssured(actor)
+  const isStaff = assured.staffRole === "operations" || assured.staffRole === "finance"
+
+  if (isStaff) {
+    if (!isStaffAssignedToCompany(assured, record.companyId)) {
+      throw new AuthorizationError("You are not assigned to this customer company.")
+    }
+    return { assured, isStaff: true }
+  }
+
+  if (assured.staffRole === "none") {
+    const ownsCompany = findActiveMembership(assured, record.companyId) !== null
+    const isPayer = record.activePayerCompanyIds.some(
+      (cid) => findActiveMembership(assured, cid) !== null,
+    )
+    if (!ownsCompany && !isPayer) {
+      throw new AuthorizationError(`You do not have access to this ${resourceLabel}.`)
+    }
+    return { assured, isStaff: false }
+  }
+
+  throw new AuthorizationError(`This staff role cannot access ${resourceLabel}s.`)
+}
+
+export function projectPaymentAttemptForActor(
+  attempt: PaymentAttemptInternal,
+  actor: ActorSessionContext | null,
+): PaymentAttemptView {
+  assertActorCanReadCompanyOrPayer(attempt, actor, "payment")
+  return {
+    id: attempt.id,
+    reference: attempt.reference,
+    invoiceId: attempt.invoiceId,
+    invoiceNumber: attempt.invoiceNumber,
+    companyId: attempt.companyId,
+    companyName: attempt.companyName,
+    provider: attempt.provider,
+    providerAccountId: attempt.providerAccountId,
+    providerSessionId: attempt.providerSessionId,
+    providerPaymentId: attempt.providerPaymentId,
+    status: attempt.status,
+    currency: attempt.currency,
+    amountMinor: attempt.amountMinor,
+    refundedMinor: attempt.refundedMinor,
+    refundableRemainingMinor: Math.max(0, attempt.amountMinor - attempt.refundedMinor),
+    checkoutUrl: attempt.checkoutUrl,
+    failureCode: attempt.failureCode,
+    failureMessage: attempt.failureMessage,
+    expiresAt: attempt.expiresAt,
+    settledAt: attempt.settledAt,
+    settlementId: attempt.settlementId,
+    receiptId: attempt.receiptId,
+    receiptReference: attempt.receiptReference,
+    events: attempt.events,
+    createdAt: attempt.createdAt,
+    updatedAt: attempt.updatedAt,
+  }
+}
+
+export function projectRefundRequestForActor(
+  refund: RefundRequestInternal,
+  actor: ActorSessionContext | null,
+): RefundRequestView {
+  const { isStaff } = assertActorCanReadCompanyOrPayer(refund, actor, "refund")
+  return {
+    id: refund.id,
+    reference: refund.reference,
+    invoiceId: refund.invoiceId,
+    invoiceNumber: refund.invoiceNumber,
+    companyId: refund.companyId,
+    companyName: refund.companyName,
+    paymentAttemptId: refund.paymentAttemptId,
+    paymentAttemptReference: refund.paymentAttemptReference,
+    currency: refund.currency,
+    requestedAmountMinor: refund.requestedAmountMinor,
+    approvedAmountMinor: refund.approvedAmountMinor,
+    refundedMinor: refund.refundedMinor,
+    reason: refund.reason,
+    status: refund.status,
+    decisionNote: refund.decisionNote,
+    ...(isStaff
+      ? {
+          preparedById: refund.preparedById,
+          approvedById: refund.approvedById,
+        }
+      : {}),
+    preparedAt: refund.preparedAt,
+    approvedAt: refund.approvedAt,
+    decidedAt: refund.decidedAt,
+    transactions: refund.transactions,
+    createdAt: refund.createdAt,
+    updatedAt: refund.updatedAt,
   }
 }
