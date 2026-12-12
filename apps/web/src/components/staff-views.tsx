@@ -258,6 +258,42 @@ export function StaffCustomerDetailEditor({
           </div>
         )}
       </div>
+
+      <div className="rounded-xl border border-border bg-white p-6">
+        <h3 className="text-sm font-bold text-navy">Documents, billing & support shortcuts</h3>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+          <Link
+            href={`/admin/documents/upload?companyId=${company.id}`}
+            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+          >
+            Upload customer document
+          </Link>
+          <Link
+            href={`/admin/documents?q=${encodeURIComponent(company.name)}`}
+            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+          >
+            Customer documents
+          </Link>
+          <Link
+            href={`/admin/invoices?q=${encodeURIComponent(company.name)}`}
+            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+          >
+            Customer invoices
+          </Link>
+          <Link
+            href="/admin/claims"
+            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+          >
+            Claims
+          </Link>
+          <Link
+            href="/admin/support"
+            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+          >
+            Support tickets
+          </Link>
+        </div>
+      </div>
     </div>
   )
 }

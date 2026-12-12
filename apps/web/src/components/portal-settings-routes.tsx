@@ -1,6 +1,8 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
 
+import { formatMinorAmount } from "@/contracts/money"
+import { getDocumentsAndBillingDashboardSummaryForActor } from "@/server/composition/billing"
 import { createFulfilmentRepo } from "@/server/composition/fulfilment"
 import { createIdentityRepo } from "@/server/composition/identity"
 import { createQuotesRepo } from "@/server/composition/quotes"
@@ -40,7 +42,7 @@ function resolveTargetCompanyId(
 }
 
 function formatMinorCurrency(currency: string, minor: number): string {
-  return `${currency.toUpperCase()} ${(minor / 100).toFixed(2)}`
+  return formatMinorAmount(currency, minor)
 }
 
 export function PortalDashboardPage({ portal }: { readonly portal: "client" | "admin" }) {
@@ -57,13 +59,16 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
       }
       render={async (actor) => {
         const fulfilmentRepo = createFulfilmentRepo()
-        const [summary, fulfilment, exceptionsPage] = await Promise.all([
-          getDashboardForActor(createQuotesRepo(), actor),
-          getFulfilmentOverviewForActor(fulfilmentRepo, actor),
-          portal === "admin" && actor.staffRole === "operations"
-            ? listExceptionsForStaff(fulfilmentRepo, actor, { limit: 10 })
-            : Promise.resolve({ items: [], nextCursor: null }),
-        ])
+        const [summary, fulfilment, documentsAndBillingSummary, exceptionsPage] = await Promise.all(
+          [
+            getDashboardForActor(createQuotesRepo(), actor),
+            getFulfilmentOverviewForActor(fulfilmentRepo, actor),
+            getDocumentsAndBillingDashboardSummaryForActor(actor),
+            portal === "admin" && actor.staffRole === "operations"
+              ? listExceptionsForStaff(fulfilmentRepo, actor, { limit: 10 })
+              : Promise.resolve({ items: [], nextCursor: null }),
+          ],
+        )
 
         return (
           <div className="space-y-6">
@@ -88,6 +93,54 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                 <p className="text-xs font-semibold text-muted-foreground">Open pickups</p>
                 <p className="mt-1 text-2xl font-bold text-navy">{fulfilment.openPickups}</p>
               </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <Link
+                href={`${base}/documents`}
+                className="rounded-xl border border-border bg-white p-5 transition-colors hover:bg-slate-50"
+              >
+                <p className="text-xs font-semibold text-muted-foreground">
+                  Documents awaiting review
+                </p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {documentsAndBillingSummary.documentsAwaitingReview}
+                </p>
+              </Link>
+              <Link
+                href={`${base}/invoices`}
+                className="rounded-xl border border-border bg-white p-5 transition-colors hover:bg-slate-50"
+              >
+                <p className="text-xs font-semibold text-muted-foreground">Open invoices</p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {documentsAndBillingSummary.openInvoices}
+                </p>
+                {documentsAndBillingSummary.outstandingByCurrency.length > 0 ? (
+                  <p className="mt-1 text-xs font-medium text-muted-foreground">
+                    {documentsAndBillingSummary.outstandingByCurrency
+                      .map((item) => formatMinorCurrency(item.currency, item.outstandingMinor))
+                      .join(" · ")}
+                  </p>
+                ) : null}
+              </Link>
+              <Link
+                href={`${base}/claims`}
+                className="rounded-xl border border-border bg-white p-5 transition-colors hover:bg-slate-50"
+              >
+                <p className="text-xs font-semibold text-muted-foreground">Open claims</p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {documentsAndBillingSummary.openClaims}
+                </p>
+              </Link>
+              <Link
+                href={`${base}/support`}
+                className="rounded-xl border border-border bg-white p-5 transition-colors hover:bg-slate-50"
+              >
+                <p className="text-xs font-semibold text-muted-foreground">Open support tickets</p>
+                <p className="mt-1 text-2xl font-bold text-navy">
+                  {documentsAndBillingSummary.openTickets}
+                </p>
+              </Link>
             </div>
 
             {portal === "admin" ? (
