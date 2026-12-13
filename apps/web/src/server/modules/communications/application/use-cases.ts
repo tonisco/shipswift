@@ -543,6 +543,40 @@ const BILLING_DOCUMENT_EMAIL_MESSAGES: Readonly<
     templateName: "settlement_recorded_customer",
     category: "billing_updates",
   }),
+  "payments.notify_payment_succeeded": (p) => ({
+    subject: `Online payment confirmed for ${String(p.invoiceNumber ?? "")}`,
+    lines: [
+      `Your online payment (${String(p.paymentReference ?? "")}) for invoice ${String(p.invoiceNumber ?? "")} succeeded.`,
+      `Amount captured: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.amountMinor ?? 0))}.`,
+      `Receipt reference: ${String(p.receiptReference ?? "")}.`,
+      `Remaining balance: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.remainingBalanceMinor ?? 0))}.`,
+    ],
+    templateName: "payment_succeeded_customer",
+    category: "billing_updates",
+  }),
+  "payments.notify_payment_failed": (p) => ({
+    subject: `Online payment failed for ${String(p.invoiceNumber ?? "")}`,
+    lines: [
+      `Online payment attempt ${String(p.paymentReference ?? "")} for invoice ${String(p.invoiceNumber ?? "")} did not complete.`,
+      ...(typeof p.failureMessage === "string" && p.failureMessage
+        ? [`Reason: ${p.failureMessage}`]
+        : []),
+    ],
+    templateName: "payment_failed_customer",
+    category: "billing_updates",
+  }),
+  "payments.notify_refund_updated": (p) => ({
+    subject: `Refund ${String(p.refundReference ?? "")} update (${String(p.status ?? "")})`,
+    lines: [
+      `Refund ${String(p.refundReference ?? "")} for invoice ${String(p.invoiceNumber ?? "")} is now ${String(p.status ?? "")}.`,
+      ...(typeof p.amountMinor === "number"
+        ? [`Amount: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.amountMinor))}.`]
+        : []),
+      ...(typeof p.decisionNote === "string" && p.decisionNote ? [`Note: ${p.decisionNote}`] : []),
+    ],
+    templateName: "refund_updated_customer",
+    category: "billing_updates",
+  }),
   "billing.notify_claim_updated": (p) => ({
     subject: `Claim ${String(p.claimReference ?? "")} update: ${String(p.status ?? "")}`,
     lines: [

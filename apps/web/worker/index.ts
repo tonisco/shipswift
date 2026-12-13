@@ -13,9 +13,11 @@ async function startWorker(): Promise<void> {
 
   await runtime.start()
   const openedExceptions = await runtime.sweepOverdueConfirmations()
+  const reconciliation = await runtime.reconcilePayments()
   const dispatched = await runtime.dispatchPending()
   runtime.logWarn("ShipSwift background worker started", {
     runOnce,
+    reconciliation,
     dispatched,
     openedExceptions,
   })
@@ -29,6 +31,22 @@ async function startWorker(): Promise<void> {
     }
     return
   }
+
+  let inFlight: Promise<void> | undefined
+  const reconciliationTimer = setInterval(() => {
+    if (inFlight) return
+    inFlight = runtime
+      .reconcilePayments()
+      .then(() => {})
+      .catch(() => {
+        runtime.logError("Payment reconciliation failed", {
+          operation: "worker.reconcile_payments",
+        })
+      })
+      .finally(() => {
+        inFlight = undefined
+      })
+  }, 30000)
 
   const timer = setInterval(() => {
     void runtime.sweepOverdueConfirmations().catch((error: unknown) => {
@@ -47,6 +65,8 @@ async function startWorker(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     clearInterval(timer)
+    clearInterval(reconciliationTimer)
+    await inFlight
     runtime.logWarn("Stopping ShipSwift background worker", { signal })
     await runtime.stop()
     process.exit(0)

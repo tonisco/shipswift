@@ -3,8 +3,11 @@ import { closePgPool } from "../infrastructure/db"
 import { logError, logWarn } from "../infrastructure/logger"
 import { PgBossQueueAdapter } from "../infrastructure/pg-boss-queue"
 import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
+import { disconnectPrismaClient } from "../infrastructure/prisma"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
+import { reconcilePendingPaymentsSweep } from "../modules/billing/application/use-cases"
+import { PrismaBillingRepository } from "../modules/billing/infrastructure/prisma-billing-repository"
 import {
   isBillingAndDocumentOutboxEventType,
   processBillingAndDocumentOutboxEvent,
@@ -17,10 +20,12 @@ import { FULFILMENT_EVENT_TYPES } from "../modules/fulfilment/domain/fulfilment"
 import { detectOverdueCarrierConfirmationsPg } from "../modules/fulfilment/infrastructure/pg-overdue-sweep"
 import { QUOTES_EVENT_TYPES } from "../modules/quotes/domain/quote"
 import { createCommunicationsDeps } from "./communications"
+import { createPaymentGatewayForProvider } from "./payment-gateways"
 
 export interface WorkerRuntime {
   start(): Promise<void>
   dispatchPending(): Promise<number>
+  reconcilePayments(): Promise<{ checked: number; updated: number }>
   sweepOverdueConfirmations(options?: {
     readonly olderThanMinutes?: number
     readonly now?: Date
@@ -111,6 +116,12 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
     async dispatchPending(): Promise<number> {
       return dispatchPendingOutboxEvents(outboxStore, queue)
     },
+    reconcilePayments() {
+      return reconcilePendingPaymentsSweep(
+        new PrismaBillingRepository(),
+        createPaymentGatewayForProvider,
+      )
+    },
     async sweepOverdueConfirmations(
       options: { readonly olderThanMinutes?: number; readonly now?: Date } = {},
     ): Promise<number> {
@@ -158,6 +169,7 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
     },
     async stop(): Promise<void> {
       await queue.stop()
+      await disconnectPrismaClient()
       await closePgPool()
     },
     logWarn,
