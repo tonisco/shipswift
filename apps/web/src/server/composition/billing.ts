@@ -7,6 +7,8 @@ import { getSupportDashboardSummaryForActor } from "../modules/support/applicati
 import { createDocumentsRepo } from "./documents"
 import { createSupportRepo } from "./support"
 
+export * from "./payment-gateways"
+
 export function createBillingRepo(): BillingRepository {
   return new PrismaBillingRepository()
 }
@@ -26,6 +28,8 @@ export interface DocumentsAndBillingDashboardSummary {
   readonly openClaims: number
   readonly openDisputes: number
   readonly openTickets: number
+  readonly pendingPayments: number
+  readonly openRefunds: number
 }
 
 export async function getDocumentsAndBillingDashboardSummaryForActor(
@@ -41,6 +45,8 @@ export async function getDocumentsAndBillingDashboardSummaryForActor(
       openClaims: 0,
       openDisputes: 0,
       openTickets: 0,
+      pendingPayments: 0,
+      openRefunds: 0,
     }
   }
 
@@ -66,5 +72,7 @@ export async function getDocumentsAndBillingDashboardSummaryForActor(
     openClaims: billingSummary.openClaims,
     openDisputes: billingSummary.openDisputes,
     openTickets: supportSummary.openTickets,
+    pendingPayments: billingSummary.pendingPayments,
+    openRefunds: billingSummary.openRefunds,
   }
 }

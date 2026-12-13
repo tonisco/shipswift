@@ -29,7 +29,21 @@ const envSchema = z.object({
   FILE_SCANNER_MODE: z.enum(["local", "http", "unavailable"]).optional(),
   FILE_SCANNER_URL: optionalUrl,
   FILE_SCANNER_TOKEN: optionalNonEmptyString,
-  PAYMENT_PROVIDER: z.enum(["none", "stripe", "paystack", "flutterwave"]).default("none"),
+  PAYMENT_PROVIDER: z
+    .enum(["none", "stripe", "paystack", "flutterwave", "sandbox"])
+    .default("none"),
+  STRIPE_ACCOUNT_ID: optionalNonEmptyString,
+  PAYSTACK_ACCOUNT_ID: optionalNonEmptyString,
+  FLUTTERWAVE_ACCOUNT_ID: optionalNonEmptyString,
+  PAYMENT_ACCOUNTS_JSON: optionalNonEmptyString,
+  STRIPE_SECRET_KEY: optionalNonEmptyString,
+  STRIPE_WEBHOOK_SECRET: optionalNonEmptyString,
+  PAYSTACK_SECRET_KEY: optionalNonEmptyString,
+  FLUTTERWAVE_SECRET_KEY: optionalNonEmptyString,
+  FLUTTERWAVE_WEBHOOK_HASH: optionalNonEmptyString,
+  SANDBOX_PAYMENT_WEBHOOK_SECRET: optionalNonEmptyString,
+  SANDBOX_PAYMENT_DIR: optionalNonEmptyString,
+  ALLOW_LOCAL_SANDBOX_E2E: z.enum(["true", "false"]).default("false"),
   BETTER_AUTH_SECRET: optionalNonEmptyString,
   BETTER_AUTH_URL: optionalUrl,
   TRUSTED_ORIGINS: z.string().default("http://localhost:3000,shipswift://"),
@@ -56,48 +70,56 @@ let cachedEnv: ServerEnv | null = null
 /**
  * Parses and caches validated server environment variables.
  */
-export function getServerEnv(): ServerEnv {
-  if (cachedEnv) {
-    return cachedEnv
-  }
-
+export function parseServerEnv(rawEnv: Record<string, string | undefined>): ServerEnv {
   const parsed = envSchema.safeParse({
-    NODE_ENV: process.env.NODE_ENV,
-    APP_URL: process.env.APP_URL,
-    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
-    DATABASE_URL: process.env.DATABASE_URL,
-    DIRECT_DATABASE_URL: process.env.DIRECT_DATABASE_URL,
-    EMAIL_PROVIDER: process.env.EMAIL_PROVIDER,
-    REQUIRE_EMAIL_VERIFICATION: process.env.REQUIRE_EMAIL_VERIFICATION,
-    STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
-    S3_BUCKET: process.env.S3_BUCKET,
-    S3_REGION: process.env.S3_REGION,
-    S3_ENDPOINT: process.env.S3_ENDPOINT,
-    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
-    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
-    S3_ACCOUNT_ID: process.env.S3_ACCOUNT_ID,
-    LOCAL_STORAGE_DIR: process.env.LOCAL_STORAGE_DIR,
-    FILE_SCANNER_MODE: process.env.FILE_SCANNER_MODE,
-    FILE_SCANNER_URL: process.env.FILE_SCANNER_URL,
-    FILE_SCANNER_TOKEN: process.env.FILE_SCANNER_TOKEN,
-    PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
-    BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
-    BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
-    TRUSTED_ORIGINS: process.env.TRUSTED_ORIGINS,
-    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
-    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
-    APPLE_CLIENT_ID: process.env.APPLE_CLIENT_ID,
-    APPLE_CLIENT_SECRET: process.env.APPLE_CLIENT_SECRET,
-    APPLE_TEAM_ID: process.env.APPLE_TEAM_ID,
-    APPLE_KEY_ID: process.env.APPLE_KEY_ID,
-    APPLE_PRIVATE_KEY: process.env.APPLE_PRIVATE_KEY,
-    APPLE_APP_BUNDLE_ID: process.env.APPLE_APP_BUNDLE_ID,
-    CARRIER_CONFIRMATION_SLA_MINUTES: process.env.CARRIER_CONFIRMATION_SLA_MINUTES,
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
-    RESEND_WEBHOOK_SECRET: process.env.RESEND_WEBHOOK_SECRET,
-    EMAIL_FROM: process.env.EMAIL_FROM,
-    OPERATIONS_INBOX_EMAIL: process.env.OPERATIONS_INBOX_EMAIL,
-    SENTRY_DSN: process.env.SENTRY_DSN,
+    NODE_ENV: rawEnv.NODE_ENV,
+    APP_URL: rawEnv.APP_URL,
+    NEXT_PUBLIC_APP_URL: rawEnv.NEXT_PUBLIC_APP_URL,
+    DATABASE_URL: rawEnv.DATABASE_URL,
+    DIRECT_DATABASE_URL: rawEnv.DIRECT_DATABASE_URL,
+    EMAIL_PROVIDER: rawEnv.EMAIL_PROVIDER,
+    REQUIRE_EMAIL_VERIFICATION: rawEnv.REQUIRE_EMAIL_VERIFICATION,
+    STORAGE_PROVIDER: rawEnv.STORAGE_PROVIDER,
+    S3_BUCKET: rawEnv.S3_BUCKET,
+    S3_REGION: rawEnv.S3_REGION,
+    S3_ENDPOINT: rawEnv.S3_ENDPOINT,
+    S3_ACCESS_KEY_ID: rawEnv.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: rawEnv.S3_SECRET_ACCESS_KEY,
+    S3_ACCOUNT_ID: rawEnv.S3_ACCOUNT_ID,
+    LOCAL_STORAGE_DIR: rawEnv.LOCAL_STORAGE_DIR,
+    FILE_SCANNER_MODE: rawEnv.FILE_SCANNER_MODE,
+    FILE_SCANNER_URL: rawEnv.FILE_SCANNER_URL,
+    FILE_SCANNER_TOKEN: rawEnv.FILE_SCANNER_TOKEN,
+    PAYMENT_PROVIDER: rawEnv.PAYMENT_PROVIDER,
+    STRIPE_ACCOUNT_ID: rawEnv.STRIPE_ACCOUNT_ID,
+    PAYSTACK_ACCOUNT_ID: rawEnv.PAYSTACK_ACCOUNT_ID,
+    FLUTTERWAVE_ACCOUNT_ID: rawEnv.FLUTTERWAVE_ACCOUNT_ID,
+    PAYMENT_ACCOUNTS_JSON: rawEnv.PAYMENT_ACCOUNTS_JSON,
+    STRIPE_SECRET_KEY: rawEnv.STRIPE_SECRET_KEY,
+    STRIPE_WEBHOOK_SECRET: rawEnv.STRIPE_WEBHOOK_SECRET,
+    PAYSTACK_SECRET_KEY: rawEnv.PAYSTACK_SECRET_KEY,
+    FLUTTERWAVE_SECRET_KEY: rawEnv.FLUTTERWAVE_SECRET_KEY,
+    FLUTTERWAVE_WEBHOOK_HASH: rawEnv.FLUTTERWAVE_WEBHOOK_HASH,
+    SANDBOX_PAYMENT_WEBHOOK_SECRET: rawEnv.SANDBOX_PAYMENT_WEBHOOK_SECRET,
+    SANDBOX_PAYMENT_DIR: rawEnv.SANDBOX_PAYMENT_DIR,
+    ALLOW_LOCAL_SANDBOX_E2E: rawEnv.ALLOW_LOCAL_SANDBOX_E2E,
+    BETTER_AUTH_SECRET: rawEnv.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: rawEnv.BETTER_AUTH_URL,
+    TRUSTED_ORIGINS: rawEnv.TRUSTED_ORIGINS,
+    GOOGLE_CLIENT_ID: rawEnv.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: rawEnv.GOOGLE_CLIENT_SECRET,
+    APPLE_CLIENT_ID: rawEnv.APPLE_CLIENT_ID,
+    APPLE_CLIENT_SECRET: rawEnv.APPLE_CLIENT_SECRET,
+    APPLE_TEAM_ID: rawEnv.APPLE_TEAM_ID,
+    APPLE_KEY_ID: rawEnv.APPLE_KEY_ID,
+    APPLE_PRIVATE_KEY: rawEnv.APPLE_PRIVATE_KEY,
+    APPLE_APP_BUNDLE_ID: rawEnv.APPLE_APP_BUNDLE_ID,
+    CARRIER_CONFIRMATION_SLA_MINUTES: rawEnv.CARRIER_CONFIRMATION_SLA_MINUTES,
+    RESEND_API_KEY: rawEnv.RESEND_API_KEY,
+    RESEND_WEBHOOK_SECRET: rawEnv.RESEND_WEBHOOK_SECRET,
+    EMAIL_FROM: rawEnv.EMAIL_FROM,
+    OPERATIONS_INBOX_EMAIL: rawEnv.OPERATIONS_INBOX_EMAIL,
+    SENTRY_DSN: rawEnv.SENTRY_DSN,
   })
 
   if (!parsed.success) {
@@ -107,12 +129,30 @@ export function getServerEnv(): ServerEnv {
     throw new Error(`Invalid server environment configuration: ${details}`)
   }
 
-  cachedEnv = {
+  if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_PROVIDER === "sandbox") {
+    const appHost = new URL(parsed.data.APP_URL).hostname
+    const isLocalTestHarness =
+      (appHost === "localhost" || appHost === "127.0.0.1") &&
+      parsed.data.ALLOW_LOCAL_SANDBOX_E2E === "true"
+    if (!isLocalTestHarness) {
+      throw new Error("PAYMENT_PROVIDER=sandbox is forbidden when NODE_ENV=production.")
+    }
+  }
+
+  return {
     ...parsed.data,
     FILE_SCANNER_MODE:
       parsed.data.FILE_SCANNER_MODE ??
       (parsed.data.NODE_ENV === "production" ? "unavailable" : "local"),
   }
+}
+
+export function getServerEnv(): ServerEnv {
+  if (cachedEnv) {
+    return cachedEnv
+  }
+
+  cachedEnv = parseServerEnv(process.env)
   return cachedEnv
 }
 
