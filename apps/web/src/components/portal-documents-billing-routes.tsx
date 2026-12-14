@@ -15,6 +15,8 @@ import {
   listClaimsForActor,
   listDisputesForActor,
   listInvoicesForActor,
+  listPaymentAttemptsForInvoiceForActor,
+  listRefundsForActor,
 } from "@/server/modules/billing/application/use-cases"
 import type { InvoiceStatus } from "@/server/modules/billing/domain/billing"
 import {
@@ -327,15 +329,20 @@ async function PortalInvoiceDetailInner({
       subtitle="Immutable line items, BillingProfile snapshot, settlements, and receipts."
       render={async (actor) => {
         const defaultSettlementDate = getDefaultUtcDate(0)
-        const invoice = await runPortalRead(() =>
-          getInvoiceForActor(createBillingRepo(), actor, invoiceId),
-        )
+        const billingRepo = createBillingRepo()
+        const [invoice, paymentAttempts, refundsPage] = await Promise.all([
+          runPortalRead(() => getInvoiceForActor(billingRepo, actor, invoiceId)),
+          runPortalRead(() => listPaymentAttemptsForInvoiceForActor(billingRepo, actor, invoiceId)),
+          runPortalRead(() => listRefundsForActor(billingRepo, actor, { invoiceId, limit: 25 })),
+        ])
         const canManageFinance = portal === "admin" && actor.staffRole === "finance"
         const canApproveCustomerAdjustment = portal === "client" && actor.staffRole === "none"
         return (
           <InvoiceDetailView
             portal={portal}
             initialInvoice={invoice}
+            initialPaymentAttempts={paymentAttempts}
+            initialRefunds={refundsPage.items}
             canManageFinance={canManageFinance}
             canApproveCustomerAdjustment={canApproveCustomerAdjustment}
             defaultSettlementDate={defaultSettlementDate}

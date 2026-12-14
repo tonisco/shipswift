@@ -3,17 +3,23 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  CreditCard,
   FileSpreadsheet,
   Lock,
   Plus,
   Receipt,
+  RotateCcw,
   ShieldCheck,
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { type FormEvent, useRef, useState } from "react"
 
-import { INVOICE_LINE_KINDS, INVOICE_STATUSES, SETTLEMENT_METHODS } from "@/contracts/billing"
+import {
+  INVOICE_LINE_KINDS,
+  INVOICE_STATUSES,
+  MANUAL_SETTLEMENT_METHODS,
+} from "@/contracts/billing"
 import {
   formatMinorAmount,
   getCurrencyMajorStep,
@@ -24,7 +30,9 @@ import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type {
   InvoiceLineKind,
   InvoiceView,
+  PaymentAttemptView,
   ReceiptView,
+  RefundRequestView,
   SettlementMethod,
 } from "@/server/modules/billing/domain/billing"
 
@@ -421,12 +429,16 @@ export function InvoicesDirectoryView({
 export function InvoiceDetailView({
   portal,
   initialInvoice,
+  initialPaymentAttempts = [],
+  initialRefunds = [],
   canManageFinance,
   canApproveCustomerAdjustment,
   defaultSettlementDate,
 }: {
   readonly portal: "client" | "admin"
   readonly initialInvoice: InvoiceView
+  readonly initialPaymentAttempts?: readonly PaymentAttemptView[]
+  readonly initialRefunds?: readonly RefundRequestView[]
   readonly canManageFinance: boolean
   readonly canApproveCustomerAdjustment: boolean
   readonly defaultSettlementDate: string
@@ -679,11 +691,16 @@ export function InvoiceDetailView({
             </div>
             <div>
               <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Settled
+                Settled (net)
               </dt>
               <dd className="mt-1 font-semibold text-navy">
-                {formatMoney(invoice.currency, invoice.settledMinor)}
+                {formatMoney(invoice.currency, invoice.netSettledMinor)}
               </dd>
+              {invoice.refundedMinor > 0 ? (
+                <p className="mt-0.5 text-xs text-amber-800">
+                  Refunded {formatMoney(invoice.currency, invoice.refundedMinor)}
+                </p>
+              ) : null}
             </div>
             <div>
               <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
@@ -851,7 +868,39 @@ export function InvoiceDetailView({
           : null}
 
         <section className="rounded-xl border border-border bg-white p-6">
-          <h3 className="text-base font-bold text-navy">Settlements & receipts</h3>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-base font-bold text-navy">Settlements & receipts</h3>
+            <div className="flex flex-wrap gap-2">
+              {portal === "client" &&
+              (invoice.status === "issued" || invoice.status === "partially_paid") &&
+              invoice.remainingBalanceMinor > 0 ? (
+                <Link
+                  href={`${base}/invoices/${invoice.id}/pay`}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-navy px-4 text-xs font-semibold text-white hover:opacity-95"
+                >
+                  <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                  Pay online
+                </Link>
+              ) : (
+                <Link
+                  href={`${base}/invoices/${invoice.id}/pay`}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 text-xs font-semibold text-navy hover:bg-white"
+                >
+                  <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                  Online attempts ({initialPaymentAttempts.length})
+                </Link>
+              )}
+              {portal === "client" && invoice.refundableBalanceMinor > 0 ? (
+                <Link
+                  href={`${base}/refunds?invoiceId=${invoice.id}`}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 text-xs font-semibold text-navy hover:bg-white"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Request refund
+                </Link>
+              ) : null}
+            </div>
+          </div>
           {invoice.settlements.length === 0 ? (
             <p className="mt-2 text-sm text-muted-foreground">
               No verified settlements recorded yet.
@@ -885,6 +934,57 @@ export function InvoiceDetailView({
               ))}
             </div>
           )}
+
+          {initialPaymentAttempts.length > 0 || initialRefunds.length > 0 ? (
+            <div className="mt-5 grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
+              {initialPaymentAttempts.length > 0 ? (
+                <div>
+                  <p className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
+                    Recent checkout attempts
+                  </p>
+                  <div className="mt-2 space-y-2">
+                    {initialPaymentAttempts.slice(0, 4).map((att) => (
+                      <div key={att.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-semibold text-navy">
+                          {att.reference} ({att.status}) ·{" "}
+                          {formatMoney(att.currency, att.amountMinor)}
+                        </span>
+                        <Link
+                          href={`${base}/payments/${att.id}/${att.status === "failed" || att.status === "expired" || att.status === "cancelled" ? "failed" : "pending"}`}
+                          className="font-semibold text-navy underline"
+                        >
+                          View
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {initialRefunds.length > 0 ? (
+                <div>
+                  <p className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
+                    Refund history
+                  </p>
+                  <div className="mt-2 space-y-2">
+                    {initialRefunds.slice(0, 4).map((rf) => (
+                      <div key={rf.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-semibold text-navy">
+                          {rf.reference} ({rf.status.replace(/_/g, " ")}) ·{" "}
+                          {formatMoney(rf.currency, rf.requestedAmountMinor)}
+                        </span>
+                        <Link
+                          href={`${base}/refunds/${rf.id}`}
+                          className="font-semibold text-navy underline"
+                        >
+                          View
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       </div>
 
@@ -954,7 +1054,7 @@ export function InvoiceDetailView({
                 onChange={(e) => setSettlementMethod(e.target.value as SettlementMethod)}
                 className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
               >
-                {SETTLEMENT_METHODS.map((m) => (
+                {MANUAL_SETTLEMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
                     {m.replace(/_/g, " ")}
                   </option>
