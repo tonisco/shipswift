@@ -26,5 +26,12 @@ export default defineConfig({
         url: baseURL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
+        env: {
+          ...process.env,
+          PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER ?? "sandbox",
+          ALLOW_LOCAL_SANDBOX_E2E: process.env.ALLOW_LOCAL_SANDBOX_E2E ?? "true",
+          SANDBOX_PAYMENT_WEBHOOK_SECRET:
+            process.env.SANDBOX_PAYMENT_WEBHOOK_SECRET ?? "playwright-sandbox-webhook-secret",
+        },
       },
 })

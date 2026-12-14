@@ -34,6 +34,9 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shipswift?schema=public
       STORAGE_PROVIDER: local
       FILE_SCANNER_MODE: local
+      PAYMENT_PROVIDER: sandbox
+      ALLOW_LOCAL_SANDBOX_E2E: "true"
+      SANDBOX_PAYMENT_WEBHOOK_SECRET: ci-sandbox-webhook-secret
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:

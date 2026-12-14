@@ -613,6 +613,31 @@ paths:
           description: Invalid webhook signature
         "403":
           description: Webhook secret not configured in production
+  /webhooks/payments/{provider}:
+    post:
+      tags: [Webhooks]
+      operationId: ingestPaymentWebhook
+      summary: Verify signature and process online payment or refund webhook events idempotently
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [stripe, paystack, flutterwave, sandbox]
+        - name: accountId
+          in: query
+          description: Original merchant account ID for verification after a provider account change.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Payment webhook recorded idempotently
+        "401":
+          description: Invalid or missing payment provider webhook signature
+        "422":
+          description: Unsupported payment provider
   /public/quote-requests:
     post:
       tags: [Public, Quotes]
@@ -1762,6 +1787,131 @@ paths:
       responses:
         "200":
           description: Invoice dispute updated
+  /invoices/{invoiceId}/checkout:
+    post:
+      tags: [Billing]
+      operationId: startInvoiceCheckout
+      summary: Start hosted online checkout session for an invoice (idempotent)
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Idempotent replay returning existing checkout attempt
+        "201":
+          description: Payment checkout attempt created with provider session URL
+        "409":
+          description: Invoice not payable, amount exceeds remaining balance, or payment provider not configured
+  /invoices/{invoiceId}/payments:
+    get:
+      tags: [Billing]
+      operationId: listInvoicePayments
+      summary: List online payment attempts recorded for an invoice
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Invoice payment attempts
+  /payments/{paymentId}:
+    get:
+      tags: [Billing]
+      operationId: getPaymentAttempt
+      summary: Get authoritative server state and event log for an online payment attempt
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Authoritative payment attempt detail
+  /payments/{paymentId}/reconcile:
+    post:
+      tags: [Billing]
+      operationId: reconcilePaymentAttempt
+      summary: Poll the payment provider API directly for current status (finance lead only)
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Provider payment status reconciled idempotently
+  /refunds:
+    get:
+      tags: [Billing]
+      operationId: listRefundRequests
+      summary: List refund requests within actor company scope
+      parameters:
+        - name: invoiceId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Refund requests page
+    post:
+      tags: [Billing]
+      operationId: createRefundRequest
+      summary: Submit a refund request against a captured payment or offline settlement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoiceId, requestedAmountMinor, reason]
+              properties:
+                invoiceId: { type: string, format: uuid }
+                paymentAttemptId:
+                  type: [string, "null"]
+                  format: uuid
+                  description: Select the captured payment when multiple sources are available or the capture was unmatched.
+                offlineSettlement: { type: boolean, description: Restrict this request to verified offline funds. }
+                requestedAmountMinor: { type: integer, minimum: 1, maximum: 500000000 }
+                reason: { type: string, minLength: 5, maxLength: 1500 }
+      responses:
+        "201":
+          description: Refund request created
+        "409":
+          description: Requested amount exceeds remaining refundable balance
+  /refunds/{refundId}:
+    get:
+      tags: [Billing]
+      operationId: getRefundRequest
+      summary: Get refund request detail, approvals, and provider refund transactions
+      parameters:
+        - name: refundId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Refund request detail
+  /refunds/{refundId}/decision:
+    post:
+      tags: [Billing]
+      operationId: decideRefundRequest
+      summary: Prepare, approve (distinct finance approver), decline, or reconcile a refund request
+      description: For reconcile, an optional providerRefundId can recover a lost response only when the original account confirms the same refund transaction.
+      parameters:
+        - name: refundId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Refund request updated or executed
 components:
   securitySchemes:
     sessionCookie:
