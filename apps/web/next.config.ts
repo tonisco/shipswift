@@ -95,6 +95,11 @@ const LEGACY_REDIRECTS = [
   ["/client-claim.html", "/client/claims"],
   ["/client-invoice-disputes.html", "/client/invoice-disputes"],
   ["/client-invoice-dispute.html", "/client/invoice-disputes"],
+  ["/client-payment.html", "/client/invoices"],
+  ["/client-payment-pending.html", "/client/invoices"],
+  ["/client-payment-failed.html", "/client/invoices"],
+  ["/client-refunds.html", "/client/refunds"],
+  ["/client-refund.html", "/client/refunds"],
   ["/admin-documents.html", "/admin/documents"],
   ["/admin-document.html", "/admin/documents"],
   ["/admin-document-upload.html", "/admin/documents/upload"],
@@ -107,6 +112,11 @@ const LEGACY_REDIRECTS = [
   ["/admin-claim.html", "/admin/claims"],
   ["/admin-invoice-disputes.html", "/admin/invoice-disputes"],
   ["/admin-invoice-dispute.html", "/admin/invoice-disputes"],
+  ["/admin-payment.html", "/admin/invoices"],
+  ["/admin-payment-pending.html", "/admin/invoices"],
+  ["/admin-payment-failed.html", "/admin/invoices"],
+  ["/admin-refunds.html", "/admin/refunds"],
+  ["/admin-refund.html", "/admin/refunds"],
 ] as const
 
 const NEW_QUERY_REDIRECTS = [
@@ -122,6 +132,8 @@ const NEW_QUERY_REDIRECTS = [
   ["/admin-claim.html", "/admin/claims"],
   ["/client-invoice-dispute.html", "/client/invoice-disputes"],
   ["/admin-invoice-dispute.html", "/admin/invoice-disputes"],
+  ["/client-refund.html", "/client/refunds"],
+  ["/admin-refund.html", "/admin/refunds"],
 ] as const
 
 const DETAIL_ID_REDIRECTS = [
@@ -150,6 +162,12 @@ const DETAIL_ID_REDIRECTS = [
   ["/admin-document-upload.html", "/admin/documents/upload?shipmentId=:id"],
   ["/client-invoice.html", "/client/invoices/:id"],
   ["/admin-invoice.html", "/admin/invoices/:id"],
+  ["/client-payment.html", "/client/invoices/:id/pay"],
+  ["/admin-payment.html", "/admin/invoices/:id/pay"],
+  ["/client-payment-pending.html", "/client/payments/:id/pending"],
+  ["/admin-payment-pending.html", "/admin/payments/:id/pending"],
+  ["/client-payment-failed.html", "/client/payments/:id/failed"],
+  ["/admin-payment-failed.html", "/admin/payments/:id/failed"],
   ["/client-receipt.html", "/client/receipts/:id"],
   ["/admin-receipt.html", "/admin/receipts/:id"],
   ["/client-conversation.html", "/client/support/:id"],
@@ -158,6 +176,8 @@ const DETAIL_ID_REDIRECTS = [
   ["/admin-claim.html", "/admin/claims/:id"],
   ["/client-invoice-dispute.html", "/client/invoice-disputes/:id"],
   ["/admin-invoice-dispute.html", "/admin/invoice-disputes/:id"],
+  ["/client-refund.html", "/client/refunds/:id"],
+  ["/admin-refund.html", "/admin/refunds/:id"],
 ] as const
 
 const nextConfig: NextConfig = {

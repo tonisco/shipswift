@@ -122,14 +122,22 @@ export function PortalDashboardPage({ portal }: { readonly portal: "client" | "a
                       .join(" · ")}
                   </p>
                 ) : null}
+                {documentsAndBillingSummary.pendingPayments > 0 ? (
+                  <p className="mt-1 text-xs font-medium text-amber-800">
+                    {documentsAndBillingSummary.pendingPayments} pending online payment(s)
+                  </p>
+                ) : null}
               </Link>
               <Link
-                href={`${base}/claims`}
+                href={`${base}/refunds`}
                 className="rounded-xl border border-border bg-white p-5 transition-colors hover:bg-slate-50"
               >
-                <p className="text-xs font-semibold text-muted-foreground">Open claims</p>
+                <p className="text-xs font-semibold text-muted-foreground">Open refunds</p>
                 <p className="mt-1 text-2xl font-bold text-navy">
-                  {documentsAndBillingSummary.openClaims}
+                  {documentsAndBillingSummary.openRefunds}
+                </p>
+                <p className="mt-1 text-xs font-medium text-muted-foreground">
+                  {documentsAndBillingSummary.openClaims} open claim(s)
                 </p>
               </Link>
               <Link
