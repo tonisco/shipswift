@@ -123,6 +123,7 @@ export class LocalPrivateObjectStore implements PrivateObjectStore {
     readonly bucket: string
     readonly objectKey: string
     readonly bytes: Uint8Array
+    readonly mimeType?: string
   }): Promise<void> {
     const target = resolveSafeFilePath(this.rootDir, input.bucket, input.objectKey)
     await mkdir(path.dirname(target), { recursive: true })

@@ -75,6 +75,23 @@ export class S3PrivateObjectStore implements PrivateObjectStore {
     }
   }
 
+  async writeObjectBytes(input: {
+    readonly bucket: string
+    readonly objectKey: string
+    readonly bytes: Uint8Array
+    readonly mimeType?: string
+  }): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: input.bucket,
+        Key: input.objectKey,
+        Body: input.bytes,
+        ContentType: input.mimeType ?? "application/octet-stream",
+        ContentLength: input.bytes.byteLength,
+      }),
+    )
+  }
+
   async inspectObject(input: {
     readonly bucket: string
     readonly objectKey: string

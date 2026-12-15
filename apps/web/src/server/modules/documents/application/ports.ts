@@ -37,6 +37,12 @@ export interface PrivateObjectStore {
     readonly sizeBytes: number
     readonly expiresInSeconds: number
   }): Promise<PrivateUploadAuthorization>
+  writeObjectBytes(input: {
+    readonly bucket: string
+    readonly objectKey: string
+    readonly bytes: Uint8Array
+    readonly mimeType?: string
+  }): Promise<void>
   inspectObject(input: {
     readonly bucket: string
     readonly objectKey: string
