@@ -422,6 +422,14 @@ export function assertOperationsActor(actor: ActorSessionContext | null): ActorS
   return assured
 }
 
+export function assertCarrierManagerActor(actor: ActorSessionContext | null): ActorSessionContext {
+  const assured = assertSessionAssured(actor)
+  if (assured.staffRole !== "operations" && assured.staffRole !== "config_admin") {
+    throw new AuthorizationError("Operations or config admin permission is required.")
+  }
+  return assured
+}
+
 export function assertBookingReadAccess(
   actor: ActorSessionContext,
   bookingCompanyId: string,

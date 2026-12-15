@@ -19,6 +19,7 @@ import {
   assertBookingCustomerWriteAccess,
   assertBookingOperationsWriteAccess,
   assertBookingReadAccess,
+  assertCarrierManagerActor,
   assertOperationsActor,
   type BookingChangeRequestView,
   type BookingChangeStatus,
@@ -1224,7 +1225,7 @@ export async function listCarriersPageForActor(
     readonly cursor?: string | null
   } = {},
 ): Promise<{ readonly items: readonly CarrierView[]; readonly nextCursor: string | null }> {
-  assertOperationsActor(actor)
+  assertCarrierManagerActor(actor)
   const limit = Math.min(Math.max(options.limit ?? 25, 1), 100)
   const cursor = options.cursor ? decodeCursor(options.cursor) : null
   return repo.listCarriersPage({
@@ -1244,12 +1245,12 @@ export async function createCarrierForStaff(
     readonly requestId: string
   },
 ): Promise<CarrierView> {
-  const ops = assertOperationsActor(actor)
+  const manager = assertCarrierManagerActor(actor)
   return repo.createCarrierAtomic({
     name: input.name.trim(),
     service: input.service,
     contactEmail: input.contactEmail?.trim() || null,
-    actorId: ops.userId,
+    actorId: manager.userId,
     requestId: input.requestId,
   })
 }
@@ -1266,14 +1267,14 @@ export async function updateCarrierForStaff(
     readonly requestId: string
   },
 ): Promise<CarrierView> {
-  const ops = assertOperationsActor(actor)
+  const manager = assertCarrierManagerActor(actor)
   return repo.updateCarrierAtomic({
     carrierId,
     name: input.name?.trim(),
     service: input.service,
     contactEmail: input.contactEmail,
     status: input.status,
-    actorId: ops.userId,
+    actorId: manager.userId,
     requestId: input.requestId,
   })
 }

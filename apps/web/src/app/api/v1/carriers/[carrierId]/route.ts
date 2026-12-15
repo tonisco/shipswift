@@ -5,7 +5,7 @@ import { resolveServerActor } from "@/server/auth/session"
 import { createFulfilmentRepo } from "@/server/composition/fulfilment"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
 import { updateCarrierForStaff } from "@/server/modules/fulfilment/application/use-cases"
-import { assertOperationsActor } from "@/server/modules/fulfilment/domain/fulfilment"
+import { assertCarrierManagerActor } from "@/server/modules/fulfilment/domain/fulfilment"
 import { NotFoundError } from "@/server/modules/identity/domain/errors"
 
 export async function GET(
@@ -16,7 +16,7 @@ export async function GET(
     const { carrierId } = await context.params
     assertValidUuid(carrierId, "carrierId")
     const actor = await resolveServerActor(request.headers)
-    assertOperationsActor(actor)
+    assertCarrierManagerActor(actor)
     const carrier = await createFulfilmentRepo().findCarrierById(carrierId)
     if (!carrier) {
       throw new NotFoundError("Carrier not found.")
