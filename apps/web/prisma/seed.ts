@@ -143,6 +143,19 @@ async function main(): Promise<void> {
     },
   })
 
+  const configAdminUser = await prisma.user.upsert({
+    where: { email: "config.admin@shipswift.example" },
+    update: { deletedAt: null, staffRole: "config_admin" },
+    create: {
+      id: "seed-user-config-admin",
+      name: "Casey Vance",
+      email: "config.admin@shipswift.example",
+      emailVerified: true,
+      staffRole: "config_admin",
+      twoFactorEnabled: false,
+    },
+  })
+
   await prisma.companyMembership.upsert({
     where: {
       userId_companyId: {
@@ -351,8 +364,131 @@ async function main(): Promise<void> {
     })
   }
 
+  const skybridge = await prisma.carrier.findFirst({ where: { name: "Skybridge Cargo" } })
+  const bluewater = await prisma.carrier.findFirst({ where: { name: "Bluewater Freight" } })
+
+  await prisma.serviceArea.upsert({
+    where: { code: "CN-NG-AIR" },
+    update: {},
+    create: {
+      code: "CN-NG-AIR",
+      name: "China to Nigeria Air Express",
+      originCountry: "China",
+      originCity: "Ningbo",
+      destinationCountry: "Nigeria",
+      destinationCity: "Lagos",
+      service: "Air freight",
+      carrierId: skybridge?.id ?? null,
+      leadTimeMinDays: 4,
+      leadTimeMaxDays: 7,
+      status: "active",
+      createdById: configAdminUser.id,
+      updatedById: configAdminUser.id,
+    },
+  })
+
+  await prisma.serviceArea.upsert({
+    where: { code: "CN-UK-SEA" },
+    update: {},
+    create: {
+      code: "CN-UK-SEA",
+      name: "China to United Kingdom Ocean Consolidated",
+      originCountry: "China",
+      originCity: "Shanghai",
+      destinationCountry: "United Kingdom",
+      destinationCity: "London",
+      service: "Ocean freight",
+      carrierId: bluewater?.id ?? null,
+      leadTimeMinDays: 22,
+      leadTimeMaxDays: 30,
+      status: "active",
+      createdById: configAdminUser.id,
+      updatedById: configAdminUser.id,
+    },
+  })
+
+  await prisma.rateRule.upsert({
+    where: { code: "CN-NG-AIR-STD" },
+    update: {},
+    create: {
+      code: "CN-NG-AIR-STD",
+      name: "China to Nigeria Standard Air Tariff",
+      service: "Air freight",
+      originZone: "China",
+      destinationZone: "Nigeria",
+      carrierId: skybridge?.id ?? null,
+      status: "active",
+      activeVersionNumber: 1,
+      createdById: configAdminUser.id,
+      versions: {
+        create: {
+          versionNumber: 1,
+          status: "active",
+          currency: "USD",
+          baseChargeMinor: 25000,
+          perKgMinor: 650,
+          minChargeMinor: 35000,
+          fuelSurchargeBps: 800,
+          estimatedMarginBps: 1800,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          notes: "Initial pilot tariff",
+          createdById: configAdminUser.id,
+          publishedById: configAdminUser.id,
+          publishedAt: new Date(),
+        },
+      },
+    },
+  })
+
+  const seedTemplates = [
+    {
+      templateKey: "quote.issued",
+      name: "Quote Issued Notification",
+      subjectTemplate: "ShipSwift Quote {{quoteReference}} is ready",
+      bodyTemplate:
+        "Hello {{customerName}}, your quote {{quoteReference}} for {{origin}} to {{destination}} ({{totalAmount}}) is ready for review.",
+      variables: ["quoteReference", "customerName", "origin", "destination", "totalAmount"],
+    },
+    {
+      templateKey: "booking.confirmed",
+      name: "Booking Confirmed Notification",
+      subjectTemplate: "Booking {{bookingReference}} confirmed",
+      bodyTemplate:
+        "Hello {{customerName}}, carrier confirmation is complete for booking {{bookingReference}} (shipment {{shipmentReference}}).",
+      variables: ["customerName", "bookingReference", "shipmentReference"],
+    },
+  ]
+
+  for (const tpl of seedTemplates) {
+    await prisma.notificationTemplate.upsert({
+      where: { templateKey: tpl.templateKey },
+      update: {},
+      create: {
+        templateKey: tpl.templateKey,
+        name: tpl.name,
+        channel: "email",
+        status: "active",
+        activeVersionNumber: 1,
+        updatedById: configAdminUser.id,
+        versions: {
+          create: {
+            versionNumber: 1,
+            status: "published",
+            subjectTemplate: tpl.subjectTemplate,
+            bodyTemplate: tpl.bodyTemplate,
+            variables: tpl.variables,
+            changeNote: "Initial pilot version",
+            createdById: configAdminUser.id,
+            publishedById: configAdminUser.id,
+            publishedAt: new Date(),
+          },
+        },
+      },
+    })
+  }
+
   console.warn(
-    "ShipSwift R0-R4 seed applied cleanly (Northstar Home, Lumen Studio, scoped ops/finance staff, quotes, carriers, and loss policy).",
+    "ShipSwift R0-R6 seed applied cleanly (Northstar Home, Lumen Studio, scoped staff + config_admin, quotes, carriers, rate rules, service areas, templates, and loss policy).",
   )
 }
 

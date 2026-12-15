@@ -336,6 +336,58 @@ enum ExceptionStatus {
   resolved
 }
 
+enum RateRuleStatus {
+  draft
+  active
+  paused
+  archived
+}
+
+enum RateRuleVersionStatus {
+  draft
+  active
+  superseded
+  archived
+}
+
+enum ServiceAreaStatus {
+  active
+  paused
+  archived
+}
+
+enum NotificationTemplateStatus {
+  active
+  paused
+  archived
+}
+
+enum TemplateVersionStatus {
+  draft
+  published
+  archived
+}
+
+enum IntegrationHealthStatus {
+  healthy
+  degraded
+  unconfigured
+  paused
+}
+
+enum ReportType {
+  operations
+  finance
+}
+
+enum ReportExportStatus {
+  pending
+  processing
+  completed
+  failed
+  expired
+}
+
 model OutboxEvent {
   id             String       @id @default(uuid()) @db.Uuid
   eventType      String       @map("event_type")
@@ -466,6 +518,16 @@ model User {
   preparedRefunds         RefundRequest[]          @relation("RefundPreparer")
   approvedRefunds         RefundRequest[]          @relation("RefundApprover")
   executedRefundTransactions RefundTransaction[]   @relation("RefundExecutor")
+  createdRateRules        RateRule[]               @relation("RateRuleCreator")
+  createdRateRuleVersions RateRuleVersion[]        @relation("RateRuleVersionCreator")
+  publishedRateRuleVersions RateRuleVersion[]      @relation("RateRuleVersionPublisher")
+  createdServiceAreas     ServiceArea[]            @relation("ServiceAreaCreator")
+  updatedServiceAreas     ServiceArea[]            @relation("ServiceAreaUpdater")
+  updatedNotificationTemplates NotificationTemplate[] @relation("NotificationTemplateUpdater")
+  createdTemplateVersions NotificationTemplateVersion[] @relation("TemplateVersionCreator")
+  publishedTemplateVersions NotificationTemplateVersion[] @relation("TemplateVersionPublisher")
+  updatedIntegrations     IntegrationConnection[]  @relation("IntegrationUpdater")
+  requestedReportExports  ReportExport[]           @relation("ReportExportRequester")
 
   @@map("user")
 }
@@ -575,6 +637,7 @@ model Company {
   paymentAttempts  PaymentAttempt[]
   refundRequests   RefundRequest[]
   refundTransactions RefundTransaction[]
+  reportExports      ReportExport[]
 
   @@map("companies")
 }
@@ -808,6 +871,8 @@ model RouteLeg {
 }
 
 model QuoteVersion {
+  rateRuleVersionId String? @map("rate_rule_version_id") @db.Uuid
+  rateRuleVersion RateRuleVersion? @relation(fields: [rateRuleVersionId], references: [id], onDelete: Restrict)
   id                        String             @id @default(uuid()) @db.Uuid
   quoteRequestId            String             @map("quote_request_id") @db.Uuid
   versionNumber             Int                @map("version_number")
@@ -937,6 +1002,8 @@ model Carrier {
   updatedAt    DateTime      @updatedAt @map("updated_at")
   bookings     Booking[]
   shipments    Shipment[]
+  rateRules    RateRule[]
+  serviceAreas ServiceArea[]
 
   @@index([status, service])
   @@map("carriers")
@@ -1684,4 +1751,170 @@ model RefundTransaction {
   @@index([refundRequestId, createdAt])
   @@index([invoiceId, status])
   @@map("refund_transactions")
+}
+
+model RateRule {
+  id                  String            @id @default(uuid()) @db.Uuid
+  code                String            @unique
+  name                String
+  service             String
+  originZone          String            @map("origin_zone")
+  destinationZone     String            @map("destination_zone")
+  carrierId           String?           @map("carrier_id") @db.Uuid
+  status              RateRuleStatus    @default(draft)
+  activeVersionNumber Int?              @map("active_version_number")
+  createdById         String            @map("created_by_id")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+  carrier             Carrier?          @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+  createdBy           User              @relation("RateRuleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  versions            RateRuleVersion[]
+
+  @@index([service, originZone, destinationZone, status])
+  @@index([carrierId, status])
+  @@map("rate_rules")
+}
+
+model RateRuleVersion {
+  quoteVersions QuoteVersion[]
+  id                 String                @id @default(uuid()) @db.Uuid
+  rateRuleId         String                @map("rate_rule_id") @db.Uuid
+  versionNumber      Int                   @map("version_number")
+  status             RateRuleVersionStatus @default(draft)
+  currency           String                @default("USD")
+  baseChargeMinor    Int                   @map("base_charge_minor")
+  perKgMinor         Int                   @map("per_kg_minor")
+  minChargeMinor     Int                   @default(0) @map("min_charge_minor")
+  fuelSurchargeBps   Int                   @default(0) @map("fuel_surcharge_bps")
+  estimatedMarginBps Int                   @default(1500) @map("estimated_margin_bps")
+  effectiveFrom      DateTime              @map("effective_from")
+  effectiveTo        DateTime?             @map("effective_to")
+  notes              String?
+  createdById        String                @map("created_by_id")
+  publishedById      String?               @map("published_by_id")
+  publishedAt        DateTime?             @map("published_at")
+  createdAt          DateTime              @default(now()) @map("created_at")
+  rateRule           RateRule              @relation(fields: [rateRuleId], references: [id], onDelete: Cascade)
+  createdBy          User                  @relation("RateRuleVersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  publishedBy        User?                 @relation("RateRuleVersionPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+
+  @@unique([rateRuleId, versionNumber])
+  @@index([rateRuleId, status, effectiveFrom])
+  @@map("rate_rule_versions")
+}
+
+model ServiceArea {
+  id                 String            @id @default(uuid()) @db.Uuid
+  code               String            @unique
+  name               String
+  originCountry      String            @map("origin_country")
+  originCity         String?           @map("origin_city")
+  destinationCountry String            @map("destination_country")
+  destinationCity    String?           @map("destination_city")
+  service            String
+  carrierId          String?           @map("carrier_id") @db.Uuid
+  leadTimeMinDays    Int               @map("lead_time_min_days")
+  leadTimeMaxDays    Int               @map("lead_time_max_days")
+  status             ServiceAreaStatus @default(active)
+  notes              String?
+  createdById        String            @map("created_by_id")
+  updatedById        String?           @map("updated_by_id")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+  carrier            Carrier?          @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+  createdBy          User              @relation("ServiceAreaCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy          User?             @relation("ServiceAreaUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([service, originCountry, destinationCountry, status])
+  @@index([carrierId, status])
+  @@map("service_areas")
+}
+
+model NotificationTemplate {
+  id                  String                        @id @default(uuid()) @db.Uuid
+  templateKey         String                        @unique @map("template_key")
+  name                String
+  channel             NotificationChannel           @default(email)
+  description         String?
+  status              NotificationTemplateStatus    @default(active)
+  activeVersionNumber Int                           @default(1) @map("active_version_number")
+  updatedById         String?                       @map("updated_by_id")
+  createdAt           DateTime                      @default(now()) @map("created_at")
+  updatedAt           DateTime                      @updatedAt @map("updated_at")
+  updatedBy           User?                         @relation("NotificationTemplateUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  versions            NotificationTemplateVersion[]
+
+  @@index([status, channel])
+  @@map("notification_templates")
+}
+
+model NotificationTemplateVersion {
+  id              String                @id @default(uuid()) @db.Uuid
+  templateId      String                @map("template_id") @db.Uuid
+  versionNumber   Int                   @map("version_number")
+  status          TemplateVersionStatus @default(draft)
+  subjectTemplate String                @map("subject_template")
+  bodyTemplate    String                @map("body_template")
+  variables       Json
+  changeNote      String?               @map("change_note")
+  createdById     String                @map("created_by_id")
+  publishedById   String?               @map("published_by_id")
+  publishedAt     DateTime?             @map("published_at")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  template        NotificationTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  createdBy       User                  @relation("TemplateVersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  publishedBy     User?                 @relation("TemplateVersionPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+
+  @@unique([templateId, versionNumber])
+  @@index([templateId, status])
+  @@map("template_versions")
+}
+
+model IntegrationConnection {
+  id               String                  @id @default(uuid()) @db.Uuid
+  providerKey      String                  @unique @map("provider_key")
+  name             String
+  category         String
+  healthStatus     IntegrationHealthStatus @default(unconfigured) @map("health_status")
+  endpointSummary  String?                 @map("endpoint_summary")
+  lastCheckedAt    DateTime?               @map("last_checked_at")
+  lastEventAt      DateTime?               @map("last_event_at")
+  lastErrorSummary String?                 @map("last_error_summary")
+  metadata         Json?
+  updatedById      String?                 @map("updated_by_id")
+  createdAt        DateTime                @default(now()) @map("created_at")
+  updatedAt        DateTime                @updatedAt @map("updated_at")
+  updatedBy        User?                   @relation("IntegrationUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([category, healthStatus])
+  @@map("integration_connections")
+}
+
+model ReportExport {
+  scopedCompanyIds String[] @default([]) @map("scoped_company_ids") @db.Uuid
+  id            String             @id @default(uuid()) @db.Uuid
+  reference     String             @unique
+  reportType    ReportType         @map("report_type")
+  format        String             @default("csv")
+  status        ReportExportStatus @default(pending)
+  requestedById String             @map("requested_by_id")
+  companyId     String?            @map("company_id") @db.Uuid
+  filters       Json
+  storageKey    String?            @map("storage_key")
+  fileName      String?            @map("file_name")
+  contentType   String             @default("text/csv") @map("content_type")
+  byteSize      Int?               @map("byte_size")
+  sha256        String?
+  rowCount      Int?               @map("row_count")
+  errorMessage  String?            @map("error_message")
+  expiresAt     DateTime           @map("expires_at")
+  completedAt   DateTime?          @map("completed_at")
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+  requestedBy   User               @relation("ReportExportRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  company       Company?           @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  @@index([requestedById, createdAt])
+  @@index([reportType, status, expiresAt])
+  @@map("report_exports")
 }
