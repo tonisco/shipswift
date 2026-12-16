@@ -721,6 +721,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
   }
 
   async createQuoteVersionAtomic(input: {
+    readonly rateRuleVersionId: string | null
     readonly quoteId: string
     readonly actorId: string
     readonly currency: string
@@ -766,6 +767,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
         data: {
           quoteRequestId: input.quoteId,
           versionNumber: nextVersionNumber,
+          rateRuleVersionId: input.rateRuleVersionId,
           status: "draft",
           currency: input.currency,
           totalAmountMinor: input.totalAmountMinor,
@@ -806,6 +808,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
           metadata: {
             quoteRequestId: input.quoteId,
             versionNumber: created.versionNumber,
+            rateRuleVersionId: input.rateRuleVersionId,
             currency: created.currency,
             totalAmountMinor: created.totalAmountMinor,
           },
@@ -1175,6 +1178,8 @@ export class PrismaQuotesRepository implements QuotesRepository {
           payload: {
             quoteId: updatedQuote.id,
             reference: updatedQuote.reference,
+            origin: updatedQuote.origin,
+            destination: updatedQuote.destination,
             versionNumber: issuedVersion.versionNumber,
             currency: issuedVersion.currency,
             totalAmountMinor: issuedVersion.totalAmountMinor,

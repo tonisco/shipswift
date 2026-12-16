@@ -127,6 +127,7 @@ export interface QuotesRepository {
   }): Promise<QuoteRequestInternal>
 
   createQuoteVersionAtomic(input: {
+    readonly rateRuleVersionId: string | null
     readonly quoteId: string
     readonly actorId: string
     readonly currency: string

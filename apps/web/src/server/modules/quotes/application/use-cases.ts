@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+import type { AdminRepository } from "../../admin/application/ports"
+import { matchQuoteRate } from "../../admin/domain/admin"
 import {
   type ActorSessionContext,
   assertEmailVerified,
@@ -441,11 +443,25 @@ export async function updateQuoteDraftForCustomer(
   return projectQuoteForActor(updated, user)
 }
 
+export async function getConfiguredQuoteRate(
+  repo: Pick<AdminRepository, "listServiceAreas" | "listRateRules">,
+  quote: Pick<QuoteRequestView, "origin" | "destination" | "service" | "cargoItems">,
+) {
+  const filters = { service: quote.service, status: "active" as const }
+  const [rules, areas] = await Promise.all([
+    repo.listRateRules(filters),
+    repo.listServiceAreas(filters),
+  ])
+  return matchQuoteRate(rules, areas, quote, new Date())
+}
+
 export async function createQuoteOfferVersion(
   repo: QuotesRepository,
+  rates: AdminRepository,
   actor: ActorSessionContext | null,
   quoteId: string,
   input: {
+    readonly rateRuleVersionId?: string
     readonly currency: string
     readonly validUntil: string
     readonly customerNote?: string | null
@@ -479,9 +495,24 @@ export async function createQuoteOfferVersion(
     amountMinor: line.amountMinor,
     estimatedCostMinor: line.estimatedCostMinor,
   }))
+  const configured = await getConfiguredQuoteRate(rates, existing)
+  const base = lines.find((line) => line.category === "freight")
+  const matches =
+    configured &&
+    base &&
+    input.currency === configured.currency &&
+    base.amountMinor === configured.amountMinor &&
+    base.estimatedCostMinor === configured.estimatedCostMinor
+  if (input.rateRuleVersionId && (!matches || configured?.versionId !== input.rateRuleVersionId)) {
+    throw new ConflictError(
+      "The selected rate or coverage has changed. Reload the quote before saving.",
+      "quote_rate_changed",
+    )
+  }
   const totals = computeVersionTotals(lines)
 
   return repo.createQuoteVersionAtomic({
+    rateRuleVersionId: matches ? configured.versionId : null,
     quoteId,
     actorId: user.userId,
     currency: input.currency.trim().toUpperCase(),

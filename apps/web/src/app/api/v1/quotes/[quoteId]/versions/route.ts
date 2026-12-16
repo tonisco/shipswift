@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 
 import { createQuoteVersionSchema } from "@/contracts/quotes"
 import { resolveServerActor } from "@/server/auth/session"
+import { createAdminRepo } from "@/server/composition/admin"
 import { createQuotesRepo } from "@/server/composition/quotes"
 import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
 import { createQuoteOfferVersion } from "@/server/modules/quotes/application/use-cases"
@@ -18,10 +19,16 @@ export async function POST(
       assertValidUuid(quoteId, "quoteId")
       const actor = await resolveServerActor(request.headers)
       const body = await parseJsonBody(request, createQuoteVersionSchema)
-      const version = await createQuoteOfferVersion(createQuotesRepo(), actor, quoteId, {
-        ...body,
-        requestId,
-      })
+      const version = await createQuoteOfferVersion(
+        createQuotesRepo(),
+        createAdminRepo(),
+        actor,
+        quoteId,
+        {
+          ...body,
+          requestId,
+        },
+      )
       return NextResponse.json({ data: version }, { status: 201 })
     },
   )

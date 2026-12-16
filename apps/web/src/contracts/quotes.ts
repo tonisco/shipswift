@@ -111,6 +111,7 @@ export const quoteChargeLineInputSchema = z.object({
 })
 
 export const createQuoteVersionSchema = z.object({
+  rateRuleVersionId: z.string().uuid().optional(),
   currency: z
     .string()
     .trim()
