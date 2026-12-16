@@ -1,6 +1,5 @@
-import type { Prisma } from "@/generated/prisma/client"
-import { getPrismaClient } from "@/server/infrastructure/prisma"
-
+import type { Prisma } from "../../../../generated/prisma/client"
+import { getPrismaClient } from "../../../infrastructure/prisma"
 import {
   evaluateClaimIntakeEligibility,
   generateBillingReference,
@@ -1270,7 +1269,8 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
     readonly estimatedArrivalAt: Date | null
     readonly occurredAt: Date
     readonly externalEventId: string | null
-    readonly actorId: string
+    readonly actorId: string | null
+    readonly expectedCarrier?: { id: string; bookingReference?: string; carrierReference?: string }
     readonly requestId: string
   }): Promise<ShipmentInternal> {
     const prisma = getPrismaClient()
@@ -1284,6 +1284,9 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           company_id: string
           status: ShipmentStatus
           last_milestone_at: Date | null
+          carrier_id: string | null
+          booking_reference: string
+          carrier_reference: string | null
           is_replacement_booking: boolean
         }>
       >`
@@ -1292,15 +1295,30 @@ export class PrismaFulfilmentRepository implements FulfilmentRepository {
           s.reference,
           s.company_id,
           s.status,
-          s.last_milestone_at,
+          s.last_milestone_at,s.carrier_id,b.reference as booking_reference,b.carrier_reference,
           (b.replaces_booking_id IS NOT NULL) AS is_replacement_booking
         FROM shipments s
         JOIN bookings b ON b.id = s.booking_id
         WHERE s.id = ${input.shipmentId}::uuid
-        FOR UPDATE OF s
+        FOR UPDATE OF s,b
       `
       const row = locked[0]
       if (!row) throw new NotFoundError("Shipment not found.")
+
+      const expected = input.expectedCarrier
+      if (
+        expected &&
+        (row.carrier_id !== expected.id ||
+          (expected.bookingReference &&
+            expected.bookingReference.toUpperCase() !== row.booking_reference) ||
+          (expected.carrierReference !== undefined &&
+            expected.carrierReference !== row.carrier_reference))
+      ) {
+        throw new ConflictError(
+          "Carrier or booking does not match the shipment.",
+          "carrier_mismatch",
+        )
+      }
 
       if (input.externalEventId) {
         const duplicate = await tx.shipmentEvent.findUnique({

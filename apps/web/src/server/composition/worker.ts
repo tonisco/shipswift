@@ -6,6 +6,9 @@ import { PgOutboxStore } from "../infrastructure/pg-outbox-store"
 import { disconnectPrismaClient } from "../infrastructure/prisma"
 import { dispatchPendingOutboxEvents, registerOutboxWorker } from "../jobs/outbox"
 import type { OutboxStore } from "../jobs/ports"
+import { ADMIN_EVENT_TYPES } from "../modules/admin/domain/admin"
+import { processCarrierWebhook } from "../modules/admin/infrastructure/carrier-webhook-worker"
+import { processReportExportOutboxEventPg } from "../modules/admin/infrastructure/pg-report-export-worker"
 import { reconcilePendingPaymentsSweep } from "../modules/billing/application/use-cases"
 import { PrismaBillingRepository } from "../modules/billing/infrastructure/prisma-billing-repository"
 import {
@@ -21,6 +24,7 @@ import { detectOverdueCarrierConfirmationsPg } from "../modules/fulfilment/infra
 import { QUOTES_EVENT_TYPES } from "../modules/quotes/domain/quote"
 import { createCommunicationsDeps } from "./communications"
 import { createPaymentGatewayForProvider } from "./payment-gateways"
+import { createDefaultObjectStore } from "./storage"
 
 export interface WorkerRuntime {
   start(): Promise<void>
@@ -108,6 +112,13 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
                 eventType: event.eventType,
                 payload: (event.payload as Record<string, unknown>) ?? {},
               })
+            } else if (event.eventType === ADMIN_EVENT_TYPES.PROCESS_CARRIER_WEBHOOK) {
+              await processCarrierWebhook(event.payload)
+            } else if (event.eventType === ADMIN_EVENT_TYPES.GENERATE_REPORT_EXPORT) {
+              await processReportExportOutboxEventPg(
+                createDefaultObjectStore(),
+                (event.payload as Record<string, unknown>) ?? {},
+              )
             }
           },
         },
