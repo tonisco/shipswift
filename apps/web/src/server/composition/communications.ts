@@ -1,5 +1,6 @@
 import { getServerEnv } from "../config/env"
 import { logWarn } from "../infrastructure/logger"
+import { getPrismaClient } from "../infrastructure/prisma"
 import type { EmailSender } from "../modules/communications/application/ports"
 import type { CommunicationsServiceDeps } from "../modules/communications/application/use-cases"
 import type { EmailWebhookEventInput } from "../modules/communications/domain/email"
@@ -55,6 +56,23 @@ export function createCommunicationsDeps(): CommunicationsServiceDeps {
   const env = getServerEnv()
   return {
     repo: new PgCommunicationsRepository(),
+    async findPublishedTemplate(templateKey) {
+      const template = await getPrismaClient().notificationTemplate.findUnique({
+        where: { templateKey, status: "active", channel: "email" },
+        select: {
+          activeVersionNumber: true,
+          versions: {
+            where: { status: "published" },
+            select: { versionNumber: true, subjectTemplate: true, bodyTemplate: true },
+          },
+        },
+      })
+      return (
+        template?.versions.find(
+          (version) => version.versionNumber === template.activeVersionNumber,
+        ) ?? null
+      )
+    },
     emailSender: createEmailSenderFromEnv(),
     operationsInboxEmail: env.OPERATIONS_INBOX_EMAIL,
   }

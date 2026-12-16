@@ -1,4 +1,5 @@
 import { formatMinorAmount } from "../../../../contracts/money"
+import { renderNotificationTemplate } from "../../admin/domain/admin"
 import { NotFoundError, ValidationError } from "../../identity/domain/errors"
 import {
   type EmailCategory,
@@ -19,6 +20,27 @@ export interface CommunicationsServiceDeps {
   readonly repo: CommunicationsRepository
   readonly emailSender: EmailSender
   readonly operationsInboxEmail: string
+  readonly findPublishedTemplate?: (
+    key: string,
+  ) => Promise<{ subjectTemplate: string; bodyTemplate: string } | null>
+}
+
+async function publishedCopy(
+  deps: CommunicationsServiceDeps,
+  key: string,
+  variables: Record<string, string>,
+) {
+  const template = await deps.findPublishedTemplate?.(key)
+  if (!template) return {}
+  const rendered = renderNotificationTemplate({ ...template, variables })
+  if (
+    rendered.missingVariables.length ||
+    !rendered.subject.trim() ||
+    !rendered.body.trim() ||
+    /[\r\n]/.test(rendered.subject)
+  )
+    return {}
+  return { subject: rendered.subject, text: rendered.body }
 }
 
 export interface SubmitPublicInquiryInput {
@@ -364,6 +386,15 @@ export async function processQuoteNotificationOutboxEvent(
         `Offered total: ${formattedTotal}`,
         "Sign in to your ShipSwift workspace to review the itemized charges and accept before expiry.",
       ].join("\n"),
+      ...(await publishedCopy(deps, "quote.issued", {
+        quoteReference: reference,
+        customerName: String(event.payload.companyName ?? "Customer"),
+        totalAmount: formattedTotal,
+        ...(typeof event.payload.origin === "string" ? { origin: event.payload.origin } : {}),
+        ...(typeof event.payload.destination === "string"
+          ? { destination: event.payload.destination }
+          : {}),
+      })),
       templateName: "quote_issued_customer",
       category: "quote",
     })
@@ -490,6 +521,13 @@ export async function processFulfilmentNotificationOutboxEvent(
     subject: message.subject,
     text: message.lines.join("\n"),
     templateName: message.templateName,
+    ...(event.eventType === "fulfilment.notify_booking_confirmed"
+      ? await publishedCopy(deps, "booking.confirmed", {
+          customerName: String(event.payload.companyName ?? "Customer"),
+          bookingReference: String(event.payload.bookingReference ?? ""),
+          shipmentReference: String(event.payload.shipmentReference ?? ""),
+        })
+      : {}),
     category: "shipment_updates",
   })
 }
