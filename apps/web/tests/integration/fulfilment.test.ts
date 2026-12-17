@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto"
+import { createHmac, randomUUID } from "node:crypto"
 
 import { afterAll, describe, expect, it } from "vitest"
 
@@ -39,6 +39,9 @@ import { getAuth } from "@/server/auth/config"
 import { createWorkerRuntime } from "@/server/composition/worker"
 import { closePgPool, getPgPool } from "@/server/infrastructure/db"
 import { disconnectPrismaClient, getPrismaClient } from "@/server/infrastructure/prisma"
+import { buildOperationsReportCsv } from "@/server/modules/admin/domain/admin"
+import { processCarrierWebhook } from "@/server/modules/admin/infrastructure/carrier-webhook-worker"
+import { PrismaAdminRepository } from "@/server/modules/admin/infrastructure/prisma-admin-repository"
 import { detectOverdueCarrierConfirmationsPg } from "@/server/modules/fulfilment/infrastructure/pg-overdue-sweep"
 import { createCompanyOnboarding } from "@/server/modules/identity/application/use-cases"
 import type { ActorSessionContext } from "@/server/modules/identity/domain/access"
@@ -529,6 +532,109 @@ describe("R3 fulfilment integration flows", () => {
       expect(resolvedEx.status).toBe("resolved")
       expect(resolvedEx.lastCustomerUpdate).toContain("Told customer")
 
+      const admin = new PrismaAdminRepository()
+      const shipment = await prisma.shipment.findUniqueOrThrow({
+        where: { id: j1.data.shipmentId },
+      })
+      const now = new Date(Date.now() + 1000)
+      const callback = async (
+        status: "in_transit" | "booked" | "delivered" | "cancelled",
+        occurredAt: Date,
+        carrierSlug = carrierJson.data.id,
+      ) => {
+        const data = {
+          carrierSlug,
+          externalEventId: randomUUID(),
+          eventType: "milestone",
+          status,
+          shipmentReference: shipment.reference,
+          occurredAt,
+          rawPayload: { status },
+          requestId: randomUUID(),
+        }
+        const receipts = await Promise.all([
+          admin.ingestCarrierWebhookAtomic(data),
+          admin.ingestCarrierWebhookAtomic(data),
+        ])
+        expect(receipts.filter((x) => x.deduplicated)).toHaveLength(1)
+        const id = receipts[0].webhookEventId
+        const jobs = await prisma.outboxEvent.findMany({ where: { aggregateId: id } })
+        expect(jobs).toHaveLength(1)
+        expect(
+          await prisma.shipmentEvent.count({ where: { externalEventId: "carrier:" + id } }),
+        ).toBe(0)
+        await processCarrierWebhook(jobs[0]!.payload)
+        await processCarrierWebhook(jobs[0]!.payload)
+        const result = await prisma.webhookEvent.findUniqueOrThrow({ where: { id } })
+        expect(
+          await prisma.shipmentEvent.count({ where: { externalEventId: "carrier:" + id } }),
+        ).toBe(result.status === "processed" ? 1 : 0)
+        await prisma.outboxEvent.deleteMany({ where: { aggregateId: id } })
+        await prisma.webhookEvent.delete({ where: { id } })
+        return result.status
+      }
+      expect(await callback("in_transit", now)).toBe("processed")
+      expect(await callback("booked", new Date(now.getTime() - 2000))).toBe("processed")
+      expect(await callback("delivered", now)).toBe("failed")
+      expect(await callback("cancelled", now)).toBe("failed")
+      expect(await callback("in_transit", now, randomUUID())).toBe("failed")
+      expect(await prisma.shipment.findUnique({ where: { id: shipment.id } })).toMatchObject({
+        status: "in_transit",
+        lastMilestoneAt: now,
+      })
+
+      const filters = {
+        scopedCompanyIds: [sender.companyId],
+        fromDate: null,
+        toDate: null,
+        fromRaw: null,
+        toRaw: null,
+        service: shipment.service,
+      }
+      await prisma.exceptionItem.create({
+        data: {
+          companyId: sender.companyId,
+          shipmentId: shipment.id,
+          bookingId,
+          reason: "Awaiting response",
+          exceptionType: "delivery_exception",
+        },
+      })
+      await prisma.bookingChangeRequest.createMany({
+        data: [1, 2].map((index) => ({
+          companyId: sender.companyId,
+          shipmentId: shipment.id,
+          bookingId,
+          type: "amendment" as const,
+          reason: "Correction " + index,
+          reference: randomUUID(),
+          requestedById: sender.userId,
+        })),
+      })
+      expect(
+        (await admin.buildOperationsReport(filters)).summary.shipmentsRequiringManualCorrection,
+      ).toBe(0)
+      await prisma.bookingChangeRequest.updateMany({
+        where: { bookingId },
+        data: { status: "approved", decidedAt: new Date(), decidedById: staff.userId },
+      })
+      const report = await admin.buildOperationsReport(filters)
+      expect(report.summary).toMatchObject({
+        shipmentsRequiringManualCorrection: 1,
+        manualCorrectionRatio: 1,
+        openExceptionsCount: 1,
+      })
+      expect(report.shipmentRows[0]?.correctionReasons).toHaveLength(2)
+      expect(buildOperationsReportCsv(report).trim().split("\n")[1]?.split(",").at(-2)).toBe("1")
+      expect(
+        (await admin.buildOperationsReport({ ...filters, service: "Air freight" })).summary
+          .openExceptionsCount,
+      ).toBe(0)
+      expect((await admin.buildFinanceReport(filters)).shipmentMarginRows[0]).toMatchObject({
+        actualMarginMinor: null,
+        varianceMinor: null,
+        provisionalReason: "Awaiting issued invoice",
+      })
       // Separate booking rejection creates zero shipments
       const second = await createAcceptedBooking({
         customerCookie: sender.cookie,
