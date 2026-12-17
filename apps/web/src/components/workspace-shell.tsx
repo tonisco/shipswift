@@ -2,8 +2,10 @@
 
 import {
   Activity,
+  BarChart3,
   Bell,
   Building2,
+  Calculator,
   CreditCard,
   FileEdit,
   FileSpreadsheet,
@@ -16,6 +18,7 @@ import {
   MapPin,
   Menu,
   Package,
+  Plug,
   PlusCircle,
   RotateCcw,
   Scale,
@@ -99,6 +102,24 @@ export function WorkspaceShell({
       ? [
           { href: "/admin/customers", label: "Customers", icon: Users },
           { href: "/admin/activity", label: "Activity & Inquiries", icon: Activity },
+          ...(staffRole === "operations" || staffRole === "finance"
+            ? [{ href: "/admin/reports", label: "Reports & exports", icon: BarChart3 }]
+            : []),
+          ...(staffRole === "operations" || staffRole === "config_admin"
+            ? [{ href: "/admin/carriers", label: "Carriers", icon: Truck }]
+            : []),
+          ...(staffRole === "config_admin"
+            ? [
+                { href: "/admin/rate-rules", label: "Rate rules", icon: Calculator },
+                { href: "/admin/service-areas", label: "Service areas", icon: Globe },
+                {
+                  href: "/admin/notification-templates",
+                  label: "Templates",
+                  icon: FileText,
+                },
+                { href: "/admin/integrations", label: "Integrations", icon: Plug },
+              ]
+            : []),
         ]
       : []),
     { href: `${base}/settings`, label: "Settings", icon: Settings },

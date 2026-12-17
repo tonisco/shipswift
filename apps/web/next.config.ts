@@ -117,6 +117,12 @@ const LEGACY_REDIRECTS = [
   ["/admin-payment-failed.html", "/admin/invoices"],
   ["/admin-refunds.html", "/admin/refunds"],
   ["/admin-refund.html", "/admin/refunds"],
+  ["/admin-carriers.html", "/admin/carriers"],
+  ["/admin-rate-rules.html", "/admin/rate-rules"],
+  ["/admin-service-areas.html", "/admin/service-areas"],
+  ["/admin-reports.html", "/admin/reports"],
+  ["/admin-notification-templates.html", "/admin/notification-templates"],
+  ["/admin-integrations.html", "/admin/integrations"],
 ] as const
 
 const NEW_QUERY_REDIRECTS = [
