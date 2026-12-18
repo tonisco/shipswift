@@ -1,10 +1,17 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import { ArrowRight } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useState } from "react"
+import { useState } from "react"
+import { useForm } from "react-hook-form"
+import { z } from "zod"
 
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import { FormSelectField, FormTextField } from "@/components/ui/form-field"
 import { SERVICE_MODES } from "@/contracts/common"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type { FailedOutboxJobView } from "@/server/jobs/ports"
@@ -72,6 +79,13 @@ export function StaffCustomersDirectory({
   )
 }
 
+const customerProfileFormSchema = z.object({
+  defaultService: z.string().min(1),
+  defaultLane: z.string().max(120),
+  primaryEmail: z.string().max(150),
+  phone: z.string().max(40),
+})
+
 export function StaffCustomerDetailEditor({
   company,
   billingProfile,
@@ -86,25 +100,38 @@ export function StaffCustomerDetailEditor({
   readonly canEditCustomer: boolean
 }) {
   const router = useRouter()
-  const [defaultService, setDefaultService] = useState(company.defaultService)
-  const [defaultLane, setDefaultLane] = useState(company.defaultLane ?? "")
-  const [primaryEmail, setPrimaryEmail] = useState(company.primaryEmail ?? "")
-  const [phone, setPhone] = useState(company.phone ?? "")
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof customerProfileFormSchema>,
+    unknown,
+    z.output<typeof customerProfileFormSchema>
+  >({
+    resolver: zodResolver(customerProfileFormSchema),
+    defaultValues: {
+      defaultService: company.defaultService,
+      defaultLane: company.defaultLane ?? "",
+      primaryEmail: company.primaryEmail ?? "",
+      phone: company.phone ?? "",
+    },
+  })
+
+  async function onSubmit(values: z.output<typeof customerProfileFormSchema>) {
     setStatus(null)
     setError(null)
     try {
       await webApiFetch(`/customers/${company.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          defaultService,
-          defaultLane: defaultLane.trim() || null,
-          primaryEmail: primaryEmail.trim() || null,
-          phone: phone.trim() || null,
+          defaultService: values.defaultService,
+          defaultLane: values.defaultLane.trim() || null,
+          primaryEmail: values.primaryEmail.trim() || null,
+          phone: values.phone.trim() || null,
         }),
       })
       setStatus("Customer operational profile updated.")
@@ -115,185 +142,182 @@ export function StaffCustomerDetailEditor({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <div className="grid gap-6 lg:grid-cols-2">
-        <form
-          onSubmit={(event) => void handleSubmit(event)}
-          className="space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <h2 className="text-base font-bold text-navy">Operational customer profile</h2>
-          <label className="block text-xs font-bold text-ink">
-            Default service
-            <select
-              disabled={!canEditCustomer}
-              value={defaultService}
-              onChange={(event) => setDefaultService(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            >
-              {SERVICE_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {mode}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Primary lane
-            <input
-              disabled={!canEditCustomer}
-              value={defaultLane}
-              onChange={(event) => setDefaultLane(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Primary contact email
-            <input
-              disabled={!canEditCustomer}
-              type="email"
-              value={primaryEmail}
-              onChange={(event) => setPrimaryEmail(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Phone
-            <input
-              disabled={!canEditCustomer}
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          {status ? (
-            <p role="status" className="text-xs font-semibold text-emerald-900">
-              {status}
-            </p>
-          ) : null}
-          {error ? (
-            <p role="alert" className="text-xs font-semibold text-destructive">
-              {error}
-            </p>
-          ) : null}
-          {canEditCustomer ? (
-            <button
-              type="submit"
-              className="min-h-10 rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
-            >
-              Save customer updates
-            </button>
-          ) : null}
-        </form>
-
-        <div className="space-y-4 rounded-xl border border-border bg-white p-6 text-xs">
-          <h2 className="text-base font-bold text-navy">Billing identity & team</h2>
-          {billingProfile ? (
-            <dl className="space-y-2 border-b border-border pb-4">
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Billing entity</dt>
-                <dd className="font-bold text-ink">{billingProfile.billingName}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Billing email</dt>
-                <dd className="font-bold text-ink">{billingProfile.billingEmail}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Currency</dt>
-                <dd className="font-bold text-ink">{billingProfile.currency}</dd>
-              </div>
-            </dl>
-          ) : null}
-
-          <div className="space-y-2">
-            <div className="font-bold text-navy">Active company contacts</div>
-            {members.length === 0 ? (
-              <p className="text-muted-foreground">Restricted or no members visible.</p>
-            ) : (
-              members.map((member) => (
-                <div key={member.id} className="flex justify-between gap-2">
-                  <span>
-                    {member.name} ({member.email})
-                  </span>
-                  <span className="font-semibold text-muted-foreground">{member.role}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-border bg-white p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-navy">Customer quotes</h2>
-          <Link
-            href={`/admin/quotes?companyId=${company.id}`}
-            className="text-xs font-bold text-orange-text hover:underline"
-          >
-            View all quotes for {company.name} →
-          </Link>
-        </div>
-        {quotes.length === 0 ? (
-          <p className="mt-3 text-xs text-muted-foreground">
-            No quote requests recorded for this company yet.
-          </p>
-        ) : (
-          <div className="mt-3 divide-y divide-border text-xs">
-            {quotes.map((quote) => (
-              <Link
-                key={quote.id}
-                href={`/admin/quotes/${quote.id}`}
-                className="flex flex-wrap items-center justify-between gap-3 py-2.5 hover:bg-slate-50"
-              >
+        <Card>
+          <CardContent className="p-6">
+            <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
+              <h2 className="text-base font-bold text-navy">Operational customer profile</h2>
+              <FormSelectField
+                control={control}
+                name="defaultService"
+                disabled={!canEditCustomer}
+                label="Default service"
+                labelClassName="text-xs font-bold text-ink"
+                options={SERVICE_MODES.map((mode) => ({ value: mode, label: mode }))}
+              />
+              <FormTextField
+                control={control}
+                name="defaultLane"
+                disabled={!canEditCustomer}
+                label="Primary lane"
+                labelClassName="text-xs font-bold text-ink"
+              />
+              <FormTextField
+                control={control}
+                name="primaryEmail"
+                disabled={!canEditCustomer}
+                type="email"
+                label="Primary contact email"
+                labelClassName="text-xs font-bold text-ink"
+              />
+              <FormTextField
+                control={control}
+                name="phone"
+                disabled={!canEditCustomer}
+                label="Phone"
+                labelClassName="text-xs font-bold text-ink"
+              />
+              {status ? (
+                <p role="status" className="text-xs font-semibold text-emerald-900">
+                  {status}
+                </p>
+              ) : null}
+              {error ? (
+                <p role="alert" className="text-xs font-semibold text-destructive">
+                  {error}
+                </p>
+              ) : null}
+              {canEditCustomer ? (
                 <div>
-                  <span className="font-bold text-navy">{quote.reference}</span>{" "}
-                  <span className="text-muted-foreground">
-                    · {quote.origin} → {quote.destination} ({quote.service})
-                  </span>
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="min-h-10 px-4 text-xs font-bold text-navy-deep"
+                  >
+                    Save customer updates
+                  </Button>
                 </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-navy capitalize">
-                  {quote.status.replace("_", " ")}
-                </span>
-              </Link>
-            ))}
-          </div>
-        )}
+              ) : null}
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-6 text-xs">
+            <h2 className="text-base font-bold text-navy">Billing identity & team</h2>
+            {billingProfile ? (
+              <dl className="flex flex-col gap-2 border-b border-border pb-4">
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Billing entity</dt>
+                  <dd className="font-bold text-ink">{billingProfile.billingName}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Billing email</dt>
+                  <dd className="font-bold text-ink">{billingProfile.billingEmail}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Currency</dt>
+                  <dd className="font-bold text-ink">{billingProfile.currency}</dd>
+                </div>
+              </dl>
+            ) : null}
+
+            <div className="flex flex-col gap-2">
+              <div className="font-bold text-navy">Active company contacts</div>
+              {members.length === 0 ? (
+                <p className="text-muted-foreground">Restricted or no members visible.</p>
+              ) : (
+                members.map((member) => (
+                  <div key={member.id} className="flex justify-between gap-2">
+                    <span>
+                      {member.name} ({member.email})
+                    </span>
+                    <span className="font-semibold text-muted-foreground">{member.role}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
-      <div className="rounded-xl border border-border bg-white p-6">
-        <h3 className="text-sm font-bold text-navy">Documents, billing & support shortcuts</h3>
-        <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
-          <Link
-            href={`/admin/documents/upload?companyId=${company.id}`}
-            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
-          >
-            Upload customer document
-          </Link>
-          <Link
-            href={`/admin/documents?q=${encodeURIComponent(company.name)}`}
-            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
-          >
-            Customer documents
-          </Link>
-          <Link
-            href={`/admin/invoices?q=${encodeURIComponent(company.name)}`}
-            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
-          >
-            Customer invoices
-          </Link>
-          <Link
-            href="/admin/claims"
-            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
-          >
-            Claims
-          </Link>
-          <Link
-            href="/admin/support"
-            className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
-          >
-            Support tickets
-          </Link>
-        </div>
-      </div>
+      <Card>
+        <CardContent className="p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-bold text-navy">Customer quotes</h2>
+            <Link
+              href={`/admin/quotes?companyId=${company.id}`}
+              className="text-xs font-bold text-orange-text hover:underline"
+            >
+              View all quotes for {company.name} →
+            </Link>
+          </div>
+          {quotes.length === 0 ? (
+            <p className="mt-3 text-xs text-muted-foreground">
+              No quote requests recorded for this company yet.
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-border text-xs">
+              {quotes.map((quote) => (
+                <Link
+                  key={quote.id}
+                  href={`/admin/quotes/${quote.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 py-2.5 hover:bg-slate-50"
+                >
+                  <div>
+                    <span className="font-bold text-navy">{quote.reference}</span>{" "}
+                    <span className="text-muted-foreground">
+                      · {quote.origin} → {quote.destination} ({quote.service})
+                    </span>
+                  </div>
+                  <Badge variant="secondary" className="font-semibold text-navy capitalize">
+                    {quote.status.replace("_", " ")}
+                  </Badge>
+                </Link>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-6">
+          <h3 className="text-sm font-bold text-navy">Documents, billing & support shortcuts</h3>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+            <Link
+              href={`/admin/documents/upload?companyId=${company.id}`}
+              className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+            >
+              Upload customer document
+            </Link>
+            <Link
+              href={`/admin/documents?q=${encodeURIComponent(company.name)}`}
+              className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+            >
+              Customer documents
+            </Link>
+            <Link
+              href={`/admin/invoices?q=${encodeURIComponent(company.name)}`}
+              className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+            >
+              Customer invoices
+            </Link>
+            <Link
+              href="/admin/claims"
+              className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+            >
+              Claims
+            </Link>
+            <Link
+              href="/admin/support"
+              className="rounded-md border border-border bg-surface px-3 py-2 text-navy hover:bg-white"
+            >
+              Support tickets
+            </Link>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -409,13 +433,15 @@ export function StaffInquiriesAndActivity({
                     </div>
                     {job.lastError ? <p className="text-destructive">{job.lastError}</p> : null}
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    variant="navy"
+                    size="sm"
                     onClick={() => void replayFailedJob(job.id)}
-                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                    className="font-bold"
                   >
                     Retry job
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -449,13 +475,15 @@ export function StaffInquiriesAndActivity({
                     <p className="text-ink">{req.retainedSummary}</p>
                   </div>
                   {req.status !== "completed" ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="navy"
+                      size="sm"
                       onClick={() => void completeDeletionRequest(req.id)}
-                      className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                      className="font-bold"
                     >
                       Mark completed
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               ))}
@@ -487,13 +515,15 @@ export function StaffInquiriesAndActivity({
                   <p className="text-ink">{inq.message}</p>
                 </div>
                 {canResolveInquiries && inq.status !== "resolved" ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="navy"
+                    size="sm"
                     onClick={() => void markResolved(inq.id)}
-                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                    className="font-bold"
                   >
                     Mark resolved
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             ))}
@@ -522,13 +552,15 @@ export function StaffInquiriesAndActivity({
                     </div>
                     {job.lastError ? <p className="text-destructive">{job.lastError}</p> : null}
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    variant="navy"
+                    size="sm"
                     onClick={() => void replayFailedJob(job.id)}
-                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                    className="font-bold"
                   >
                     Retry job
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -562,13 +594,15 @@ export function StaffInquiriesAndActivity({
                     <p className="text-ink">{req.retainedSummary}</p>
                   </div>
                   {req.status !== "completed" ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="navy"
+                      size="sm"
                       onClick={() => void completeDeletionRequest(req.id)}
-                      className="rounded-md bg-navy px-3 py-1.5 font-bold text-white"
+                      className="font-bold"
                     >
                       Mark completed
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               ))}
