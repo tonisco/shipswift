@@ -1,11 +1,19 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import { AlertTriangle, ArrowRight, CheckCircle2, MapPin, Package, Search } from "lucide-react"
 import Link from "next/link"
-import { type FormEvent, useState } from "react"
+import { useState } from "react"
+import { useForm } from "react-hook-form"
+import type { z } from "zod"
 
+import { Button } from "@/components/ui/button"
+import { FormTextField } from "@/components/ui/form-field"
+import { publicTrackingLookupSchema } from "@/contracts/fulfilment"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type { PublicTrackingView } from "@/server/modules/fulfilment/domain/fulfilment"
+
+type TrackingLookupValues = z.infer<typeof publicTrackingLookupSchema>
 
 function formatDateTime(value: string | Date | null | undefined): string {
   if (!value) return "Pending"
@@ -22,24 +30,20 @@ export function PublicTrackingLookup({
 }: {
   readonly initialReference?: string
 }) {
-  const [reference, setReference] = useState(initialReference)
-  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<PublicTrackingView | null>(null)
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const form = useForm<TrackingLookupValues>({
+    resolver: zodResolver(publicTrackingLookupSchema),
+    defaultValues: { reference: initialReference },
+  })
+
+  async function handleSubmit(values: TrackingLookupValues) {
     setError(null)
-    const trimmed = reference.trim().toUpperCase()
-    if (trimmed.length < 6) {
-      setError("Enter a valid shipment reference (e.g. SS-XXXXXXXXXX).")
-      return
-    }
-    setLoading(true)
     try {
       const tracking = await webApiFetch<PublicTrackingView>("/public/tracking/lookup", {
         method: "POST",
-        body: JSON.stringify({ reference: trimmed }),
+        body: JSON.stringify({ reference: values.reference }),
       })
       setResult(tracking)
     } catch (caught) {
@@ -49,41 +53,34 @@ export function PublicTrackingLookup({
           ? caught.message
           : "Unable to look up that shipment reference right now.",
       )
-    } finally {
-      setLoading(false)
     }
   }
 
   return (
-    <div className="space-y-8">
+    <div className="flex flex-col gap-8">
       <form
-        onSubmit={handleSubmit}
+        onSubmit={form.handleSubmit(handleSubmit)}
         className="flex flex-col gap-3 rounded-xl border border-border bg-white p-6 shadow-sm sm:flex-row sm:items-end"
+        noValidate
       >
-        <div className="flex-1 space-y-1.5">
-          <label htmlFor="tracking-reference-input" className="block text-xs font-bold text-navy">
-            Shipment tracking reference
-          </label>
-          <input
-            id="tracking-reference-input"
-            name="reference"
-            type="text"
-            value={reference}
-            onChange={(e) => setReference(e.target.value)}
-            placeholder="SS-A1B2C3D4E5"
-            autoComplete="off"
-            required
-            className="min-h-11 w-full rounded-md border border-border px-3.5 text-sm font-medium text-navy uppercase focus:border-navy focus:outline-none"
-          />
-        </div>
-        <button
+        <FormTextField
+          control={form.control}
+          name="reference"
+          id="tracking-reference-input"
+          label="Shipment tracking reference"
+          placeholder="SS-A1B2C3D4E5"
+          autoComplete="off"
+          containerClassName="flex-1"
+          className="min-h-11 font-medium uppercase"
+        />
+        <Button
           type="submit"
-          disabled={loading}
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-orange px-6 py-2.5 text-sm font-bold text-navy-deep transition-colors hover:bg-orange-hover disabled:opacity-60"
+          disabled={form.formState.isSubmitting}
+          className="min-h-11 rounded-md px-6 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
           <Search className="size-4" aria-hidden="true" />
-          <span>{loading ? "Checking status..." : "Track shipment"}</span>
-        </button>
+          <span>{form.formState.isSubmitting ? "Checking status..." : "Track shipment"}</span>
+        </Button>
       </form>
 
       {error ? (
