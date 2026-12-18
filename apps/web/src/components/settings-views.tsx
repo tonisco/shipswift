@@ -1,5 +1,6 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import {
   ArrowRight,
   Building2,
@@ -11,9 +12,21 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useState } from "react"
+import { useState } from "react"
+import { useForm } from "react-hook-form"
+import { z } from "zod"
 
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { FormCheckboxField, FormSelectField, FormTextField } from "@/components/ui/form-field"
+import { Select } from "@/components/ui/select"
 import { SERVICE_MODES } from "@/contracts/common"
+import {
+  createInvitationSchema,
+  updateBillingSettingsSchema,
+  updateCompanySchema,
+} from "@/contracts/companies"
+import { updatePreferencesSchema } from "@/contracts/identity"
 import { authClient } from "@/lib/auth-client"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type {
@@ -23,6 +36,35 @@ import type {
   InvitationDetail,
   UserPreferencesDetail,
 } from "@/server/modules/identity/application/ports"
+
+const SERVICE_OPTIONS = SERVICE_MODES.map((mode) => ({ value: mode, label: mode }))
+
+const INVITE_ROLE_OPTIONS = [
+  { value: "customer_member", label: "Member" },
+  { value: "customer_admin", label: "Company Admin" },
+] as const
+
+const reauthFormSchema = z.object({
+  currentPassword: z.string(),
+  totpCode: z.string(),
+})
+
+const disableTwoFactorSchema = z.object({
+  password: z.string(),
+})
+
+const closeCompanyFormSchema = z.object({
+  currentPassword: z.string(),
+  totpCode: z.string(),
+  reason: z.string(),
+})
+
+const deleteAccountFormSchema = z.object({
+  confirmEmail: z.string().trim().email("Enter your account email to confirm."),
+  currentPassword: z.string(),
+  totpCode: z.string(),
+  reason: z.string(),
+})
 
 export function SettingsIndexCards({
   portal,
@@ -66,17 +108,19 @@ export function SettingsIndexCards({
   ]
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {portal === "admin" ? (
-        <div className="rounded-xl border border-border bg-white p-5">
-          <div className="text-xs font-bold tracking-wider text-orange-text uppercase">
-            Staff access · {staffRole}
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Use Customers and Activity & Inquiries in the navigation bar for assigned operational
-            queues and audit trails.
-          </p>
-        </div>
+        <Card>
+          <CardContent className="px-5 py-1">
+            <div className="text-xs font-bold tracking-wider text-orange-text uppercase">
+              Staff access · {staffRole}
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Use Customers and Activity & Inquiries in the navigation bar for assigned operational
+              queues and audit trails.
+            </p>
+          </CardContent>
+        </Card>
       ) : null}
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -121,45 +165,50 @@ export function CompanySettingsView({
   readonly portal: "client" | "admin"
 }) {
   const router = useRouter()
-  const [name, setName] = useState(company.name)
-  const [legalName, setLegalName] = useState(company.legalName ?? "")
-  const [country, setCountry] = useState(company.country)
-  const [city, setCity] = useState(company.city ?? "")
-  const [addressLine1, setAddressLine1] = useState(company.addressLine1 ?? "")
-  const [primaryEmail, setPrimaryEmail] = useState(company.primaryEmail ?? "")
-  const [phone, setPhone] = useState(company.phone ?? "")
-  const [defaultService, setDefaultService] = useState(company.defaultService)
-  const [defaultLane, setDefaultLane] = useState(company.defaultLane ?? "")
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
 
-  async function handleSave(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<
+    z.input<typeof updateCompanySchema>,
+    unknown,
+    z.output<typeof updateCompanySchema>
+  >({
+    resolver: zodResolver(updateCompanySchema),
+    defaultValues: {
+      name: company.name,
+      legalName: company.legalName ?? "",
+      country: company.country,
+      city: company.city ?? "",
+      addressLine1: company.addressLine1 ?? "",
+      primaryEmail: company.primaryEmail ?? "",
+      phone: company.phone ?? "",
+      defaultService: (SERVICE_MODES as readonly string[]).includes(company.defaultService)
+        ? (company.defaultService as (typeof SERVICE_MODES)[number])
+        : "Ocean freight",
+      defaultLane: company.defaultLane ?? "",
+    },
+  })
+
+  async function handleSave(values: z.output<typeof updateCompanySchema>) {
     setStatus(null)
     setError(null)
-    setSaving(true)
     try {
       await webApiFetch(`/companies/${company.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          name: name.trim(),
-          legalName: legalName.trim() || null,
-          country: country.trim(),
-          city: city.trim() || null,
-          addressLine1: addressLine1.trim() || null,
-          primaryEmail: primaryEmail.trim() || null,
-          phone: phone.trim() || null,
-          defaultService,
-          defaultLane: defaultLane.trim() || null,
+          ...values,
+          legalName: values.legalName || null,
+          city: values.city || null,
+          addressLine1: values.addressLine1 || null,
+          primaryEmail: values.primaryEmail || null,
+          phone: values.phone || null,
+          defaultLane: values.defaultLane || null,
         }),
       })
       setStatus("Company details saved.")
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Unable to update company settings.")
-    } finally {
-      setSaving(false)
     }
   }
 
@@ -183,156 +232,121 @@ export function CompanySettingsView({
   }
 
   return (
-    <div className="space-y-6">
-      <form
-        onSubmit={(event) => void handleSave(event)}
-        className="space-y-4 rounded-xl border border-border bg-white p-6"
-      >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold text-ink">
-            Company name
-            <input
-              disabled={!canEdit}
-              required
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Legal name
-            <input
-              disabled={!canEdit}
-              value={legalName}
-              onChange={(event) => setLegalName(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Country
-            <input
-              disabled={!canEdit}
-              required
-              value={country}
-              onChange={(event) => setCountry(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            City
-            <input
-              disabled={!canEdit}
-              value={city}
-              onChange={(event) => setCity(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-        </div>
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardContent className="p-6">
+          <form onSubmit={form.handleSubmit(handleSave)} className="flex flex-col gap-4" noValidate>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormTextField
+                control={form.control}
+                name="name"
+                label="Company name"
+                disabled={!canEdit}
+              />
+              <FormTextField
+                control={form.control}
+                name="legalName"
+                label="Legal name"
+                disabled={!canEdit}
+              />
+              <FormTextField
+                control={form.control}
+                name="country"
+                label="Country"
+                disabled={!canEdit}
+              />
+              <FormTextField control={form.control} name="city" label="City" disabled={!canEdit} />
+            </div>
 
-        <label className="block text-xs font-bold text-ink">
-          Street address
-          <input
-            disabled={!canEdit}
-            value={addressLine1}
-            onChange={(event) => setAddressLine1(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-          />
-        </label>
+            <FormTextField
+              control={form.control}
+              name="addressLine1"
+              label="Street address"
+              disabled={!canEdit}
+            />
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold text-ink">
-            Primary email
-            <input
-              disabled={!canEdit}
-              type="email"
-              value={primaryEmail}
-              onChange={(event) => setPrimaryEmail(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Phone
-            <input
-              disabled={!canEdit}
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Preferred service
-            <select
-              disabled={!canEdit}
-              value={defaultService}
-              onChange={(event) => setDefaultService(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            >
-              {SERVICE_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {mode}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Primary lane
-            <input
-              disabled={!canEdit}
-              value={defaultLane}
-              onChange={(event) => setDefaultLane(event.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal disabled:bg-surface"
-            />
-          </label>
-        </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormTextField
+                control={form.control}
+                name="primaryEmail"
+                type="email"
+                label="Primary email"
+                disabled={!canEdit}
+              />
+              <FormTextField
+                control={form.control}
+                name="phone"
+                label="Phone"
+                disabled={!canEdit}
+              />
+              <FormSelectField
+                control={form.control}
+                name="defaultService"
+                label="Preferred service"
+                disabled={!canEdit}
+                options={SERVICE_OPTIONS}
+              />
+              <FormTextField
+                control={form.control}
+                name="defaultLane"
+                label="Primary lane"
+                disabled={!canEdit}
+              />
+            </div>
 
-        {status ? (
-          <p
-            role="status"
-            className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900"
+            {status ? (
+              <p
+                role="status"
+                className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900"
+              >
+                {status}
+              </p>
+            ) : null}
+            {error ? (
+              <p
+                role="alert"
+                className="rounded-md bg-red-50 px-3 py-2 text-xs font-semibold text-destructive"
+              >
+                {error}
+              </p>
+            ) : null}
+
+            {canEdit ? (
+              <Button
+                type="submit"
+                disabled={form.formState.isSubmitting}
+                className="min-h-11 w-fit rounded-md px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
+              >
+                {form.formState.isSubmitting ? "Saving..." : "Save company changes"}
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Only company administrators can edit company details.
+              </p>
+            )}
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
+          <div>
+            <h2 className="text-sm font-bold text-navy">Leave this company</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Sole administrators must transfer administrator ownership in Team settings before
+              leaving.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void handleLeaveCompany()}
+            className="min-h-10 rounded-md px-4 text-xs font-bold text-destructive hover:bg-red-50"
           >
-            {status}
-          </p>
-        ) : null}
-        {error ? (
-          <p
-            role="alert"
-            className="rounded-md bg-red-50 px-3 py-2 text-xs font-semibold text-destructive"
-          >
-            {error}
-          </p>
-        ) : null}
-
-        {canEdit ? (
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex min-h-11 items-center rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
-          >
-            {saving ? "Saving..." : "Save company changes"}
-          </button>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            Only company administrators can edit company details.
-          </p>
-        )}
-      </form>
-
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-white p-6">
-        <div>
-          <h2 className="text-sm font-bold text-navy">Leave this company</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Sole administrators must transfer administrator ownership in Team settings before
-            leaving.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleLeaveCompany()}
-          className="min-h-10 rounded-md border border-border px-4 py-2 text-xs font-bold text-destructive hover:bg-red-50"
-        >
-          Leave company
-        </button>
-      </div>
+            Leave company
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -353,16 +367,27 @@ export function TeamSettingsView({
   const router = useRouter()
   const [members, setMembers] = useState(initialMembers)
   const [invitations, setInvitations] = useState(initialInvitations)
-  const [inviteEmail, setInviteEmail] = useState("")
-  const [inviteName, setInviteName] = useState("")
-  const [inviteRole, setInviteRole] = useState<"customer_member" | "customer_admin">(
-    "customer_member",
-  )
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [transferTarget, setTransferTarget] = useState<CompanyMemberDetail | null>(null)
-  const [transferPassword, setTransferPassword] = useState("")
-  const [transferTotpCode, setTransferTotpCode] = useState("")
+
+  const inviteForm = useForm<
+    z.input<typeof createInvitationSchema>,
+    unknown,
+    z.output<typeof createInvitationSchema>
+  >({
+    resolver: zodResolver(createInvitationSchema),
+    defaultValues: {
+      email: "",
+      name: "",
+      role: "customer_member",
+    },
+  })
+
+  const transferForm = useForm<z.infer<typeof reauthFormSchema>>({
+    resolver: zodResolver(reauthFormSchema),
+    defaultValues: { currentPassword: "", totpCode: "" },
+  })
 
   async function refreshTeam() {
     const [nextMembers, nextInvites] = await Promise.all([
@@ -403,8 +428,7 @@ export function TeamSettingsView({
     }
   }
 
-  async function handleTransferAdmin(event: FormEvent) {
-    event.preventDefault()
+  async function handleTransferAdmin(values: z.infer<typeof reauthFormSchema>) {
     if (!transferTarget) {
       return
     }
@@ -417,15 +441,14 @@ export function TeamSettingsView({
           method: "POST",
           body: JSON.stringify({
             toMemberId: transferTarget.id,
-            ...(transferPassword ? { currentPassword: transferPassword } : {}),
-            ...(transferTotpCode.trim() ? { totpCode: transferTotpCode.trim() } : {}),
+            ...(values.currentPassword ? { currentPassword: values.currentPassword } : {}),
+            ...(values.totpCode.trim() ? { totpCode: values.totpCode.trim() } : {}),
           }),
         },
       )
       setMembers(updated)
       setTransferTarget(null)
-      setTransferPassword("")
-      setTransferTotpCode("")
+      transferForm.reset()
       setFeedback("Administrator role transferred cleanly.")
       router.refresh()
     } catch (err) {
@@ -433,21 +456,19 @@ export function TeamSettingsView({
     }
   }
 
-  async function handleInvite(event: FormEvent) {
-    event.preventDefault()
+  async function handleInvite(values: z.output<typeof createInvitationSchema>) {
     setFeedback(null)
     setError(null)
     try {
       await webApiFetch(`/companies/${companyId}/invitations`, {
         method: "POST",
         body: JSON.stringify({
-          email: inviteEmail.trim(),
-          name: inviteName.trim() || null,
-          role: inviteRole,
+          email: values.email.trim(),
+          name: values.name?.trim() || null,
+          role: values.role,
         }),
       })
-      setInviteEmail("")
-      setInviteName("")
+      inviteForm.reset({ email: "", name: "", role: values.role })
       await refreshTeam()
       setFeedback("Invitation created and queued for email delivery.")
     } catch (err) {
@@ -470,7 +491,7 @@ export function TeamSettingsView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {feedback ? (
         <p
           role="status"
@@ -488,218 +509,238 @@ export function TeamSettingsView({
         </p>
       ) : null}
 
-      <section className="overflow-hidden rounded-xl border border-border bg-white">
-        <div className="border-b border-border px-6 py-4">
-          <h2 className="text-base font-bold text-navy">Active team members</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-surface text-muted-foreground">
-              <tr>
-                <th className="px-6 py-3 font-bold">Member</th>
-                <th className="px-6 py-3 font-bold">Role</th>
-                <th className="px-6 py-3 font-bold">2FA</th>
-                <th className="px-6 py-3 text-right font-bold">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {members.map((member) => {
-                const isSelf = member.userId === currentUserId
-                return (
-                  <tr key={member.id}>
-                    <td className="px-6 py-3">
-                      <div className="font-bold text-ink">{member.name}</div>
-                      <div className="text-muted-foreground">{member.email}</div>
-                    </td>
-                    <td className="px-6 py-3">
-                      {canManage ? (
-                        <select
-                          aria-label={`Role for ${member.email}`}
-                          value={member.role}
-                          onChange={(event) =>
-                            void handleRoleChange(
-                              member.id,
-                              event.target.value as "customer_admin" | "customer_member",
-                            )
-                          }
-                          className="rounded border border-border bg-white px-2 py-1 text-xs"
-                        >
-                          <option value="customer_admin">Company Admin</option>
-                          <option value="customer_member">Member</option>
-                        </select>
-                      ) : (
-                        <span>{member.role === "customer_admin" ? "Company Admin" : "Member"}</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-3">{member.twoFactorEnabled ? "Enabled" : "Off"}</td>
-                    <td className="px-6 py-3 text-right">
-                      {canManage && !isSelf ? (
-                        <div className="inline-flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFeedback(null)
-                              setError(null)
-                              setTransferTarget(member)
-                            }}
-                            className="rounded border border-border px-2.5 py-1 font-semibold text-navy hover:bg-surface"
+      <Card>
+        <CardHeader className="border-b border-border">
+          <CardTitle as="h2" className="text-base font-bold text-navy">
+            Active team members
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-surface text-muted-foreground">
+                <tr>
+                  <th className="px-6 py-3 font-bold">Member</th>
+                  <th className="px-6 py-3 font-bold">Role</th>
+                  <th className="px-6 py-3 font-bold">2FA</th>
+                  <th className="px-6 py-3 text-right font-bold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {members.map((member) => {
+                  const isSelf = member.userId === currentUserId
+                  return (
+                    <tr key={member.id}>
+                      <td className="px-6 py-3">
+                        <div className="font-bold text-ink">{member.name}</div>
+                        <div className="text-muted-foreground">{member.email}</div>
+                      </td>
+                      <td className="px-6 py-3">
+                        {canManage ? (
+                          <Select
+                            aria-label={`Role for ${member.email}`}
+                            value={member.role}
+                            onChange={(event) =>
+                              void handleRoleChange(
+                                member.id,
+                                event.target.value as "customer_admin" | "customer_member",
+                              )
+                            }
+                            className="w-auto px-2 py-1 text-xs"
                           >
-                            Transfer admin
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRemoveMember(member.id)}
-                            className="rounded border border-red-200 px-2.5 py-1 font-semibold text-destructive hover:bg-red-50"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground">
-                          {isSelf ? "You" : "Read only"}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                            <option value="customer_admin">Company Admin</option>
+                            <option value="customer_member">Member</option>
+                          </Select>
+                        ) : (
+                          <span>
+                            {member.role === "customer_admin" ? "Company Admin" : "Member"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-3">{member.twoFactorEnabled ? "Enabled" : "Off"}</td>
+                      <td className="px-6 py-3 text-right">
+                        {canManage && !isSelf ? (
+                          <div className="inline-flex gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => {
+                                setFeedback(null)
+                                setError(null)
+                                setTransferTarget(member)
+                              }}
+                              className="font-semibold text-navy"
+                            >
+                              Transfer admin
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="xs"
+                              onClick={() => void handleRemoveMember(member.id)}
+                              className="font-semibold"
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {isSelf ? "You" : "Read only"}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
 
-        {canManage && transferTarget ? (
-          <form
-            onSubmit={(event) => void handleTransferAdmin(event)}
-            className="border-t border-border bg-surface/60 p-6"
-          >
-            <h3 className="text-sm font-bold text-navy">
-              Confirm administrator transfer to {transferTarget.name} ({transferTarget.email})
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Verify your identity with your current password or 6-digit authenticator code before
-              transferring company administrator ownership.
-            </p>
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="block text-xs font-bold text-ink">
-                Current password
-                <input
+          {canManage && transferTarget ? (
+            <form
+              onSubmit={transferForm.handleSubmit(handleTransferAdmin)}
+              className="border-t border-border bg-surface/60 p-6"
+              noValidate
+            >
+              <h3 className="text-sm font-bold text-navy">
+                Confirm administrator transfer to {transferTarget.name} ({transferTarget.email})
+              </h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Verify your identity with your current password or 6-digit authenticator code before
+                transferring company administrator ownership.
+              </p>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <FormTextField
+                  control={transferForm.control}
+                  name="currentPassword"
                   type="password"
-                  value={transferPassword}
-                  onChange={(event) => setTransferPassword(event.target.value)}
-                  className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
+                  label="Current password"
                 />
-              </label>
-              <label className="block text-xs font-bold text-ink">
-                Or 6-digit authenticator code
-                <input
-                  type="text"
+                <FormTextField
+                  control={transferForm.control}
+                  name="totpCode"
+                  label="Or 6-digit authenticator code"
                   inputMode="numeric"
-                  value={transferTotpCode}
-                  onChange={(event) => setTransferTotpCode(event.target.value)}
                   placeholder="123456"
-                  className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
                 />
-              </label>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="submit"
-                className="min-h-9 rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
-              >
-                Confirm admin transfer
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTransferTarget(null)
-                  setTransferPassword("")
-                  setTransferTotpCode("")
-                }}
-                className="min-h-9 rounded-md border border-border bg-white px-4 py-2 text-xs font-semibold text-navy"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : null}
-      </section>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={transferForm.formState.isSubmitting}
+                  className="min-h-9 rounded-md px-4 text-xs font-bold"
+                >
+                  Confirm admin transfer
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setTransferTarget(null)
+                    transferForm.reset()
+                  }}
+                  className="min-h-9 rounded-md px-4 text-xs font-semibold text-navy"
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {canManage ? (
-        <section className="rounded-xl border border-border bg-white p-6">
-          <h2 className="text-base font-bold text-navy">Invite a teammate</h2>
-          <form
-            onSubmit={(event) => void handleInvite(event)}
-            className="mt-4 grid gap-3 sm:grid-cols-4"
-          >
-            <input
-              type="email"
-              required
-              placeholder="teammate@company.com"
-              value={inviteEmail}
-              onChange={(event) => setInviteEmail(event.target.value)}
-              className="rounded-md border border-border px-3 py-2 text-xs sm:col-span-2"
-            />
-            <input
-              type="text"
-              placeholder="Name (optional)"
-              value={inviteName}
-              onChange={(event) => setInviteName(event.target.value)}
-              className="rounded-md border border-border px-3 py-2 text-xs"
-            />
-            <select
-              value={inviteRole}
-              onChange={(event) =>
-                setInviteRole(event.target.value as "customer_member" | "customer_admin")
-              }
-              className="rounded-md border border-border bg-white px-3 py-2 text-xs"
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2" className="text-base font-bold text-navy">
+              Invite a teammate
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form
+              onSubmit={inviteForm.handleSubmit(handleInvite)}
+              className="grid gap-3 sm:grid-cols-4 sm:items-end"
+              noValidate
             >
-              <option value="customer_member">Member</option>
-              <option value="customer_admin">Company Admin</option>
-            </select>
-            <button
-              type="submit"
-              className="inline-flex min-h-10 items-center justify-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep hover:bg-orange-hover sm:col-span-4 sm:w-fit"
-            >
-              Send invitation
-            </button>
-          </form>
-        </section>
+              <FormTextField
+                control={inviteForm.control}
+                name="email"
+                type="email"
+                label="Teammate email"
+                srOnlyLabel
+                containerClassName="sm:col-span-2"
+                placeholder="teammate@company.com"
+                className="text-xs"
+              />
+              <FormTextField
+                control={inviteForm.control}
+                name="name"
+                label="Teammate name (optional)"
+                srOnlyLabel
+                placeholder="Name (optional)"
+                className="text-xs"
+              />
+              <FormSelectField
+                control={inviteForm.control}
+                name="role"
+                label="Member role"
+                srOnlyLabel
+                options={INVITE_ROLE_OPTIONS}
+              />
+              <Button
+                type="submit"
+                disabled={inviteForm.formState.isSubmitting}
+                className="min-h-10 rounded-md px-4 text-xs font-bold text-navy-deep hover:bg-orange-hover sm:col-span-4 sm:w-fit"
+              >
+                Send invitation
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       ) : null}
 
-      <section className="overflow-hidden rounded-xl border border-border bg-white">
-        <div className="border-b border-border px-6 py-4">
-          <h2 className="text-base font-bold text-navy">Invitations</h2>
-        </div>
-        <div className="divide-y divide-border text-xs">
-          {invitations.length === 0 ? (
-            <p className="p-6 text-muted-foreground">No invitations created yet.</p>
-          ) : (
-            invitations.map((inv) => (
-              <div
-                key={inv.id}
-                className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5"
-              >
-                <div>
-                  <strong className="text-ink">{inv.email}</strong>
-                  <div className="text-muted-foreground">
-                    Role: {inv.role === "customer_admin" ? "Company Admin" : "Member"} · Status:{" "}
-                    {inv.status}
+      <Card>
+        <CardHeader className="border-b border-border">
+          <CardTitle as="h2" className="text-base font-bold text-navy">
+            Invitations
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="divide-y divide-border text-xs">
+            {invitations.length === 0 ? (
+              <p className="p-6 text-muted-foreground">No invitations created yet.</p>
+            ) : (
+              invitations.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5"
+                >
+                  <div>
+                    <strong className="text-ink">{inv.email}</strong>
+                    <div className="text-muted-foreground">
+                      Role: {inv.role === "customer_admin" ? "Company Admin" : "Member"} · Status:{" "}
+                      {inv.status}
+                    </div>
                   </div>
+                  {canManage && inv.status === "pending" ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void handleRevokeInvite(inv.id)}
+                      className="font-semibold text-destructive hover:bg-red-50"
+                    >
+                      Revoke
+                    </Button>
+                  ) : null}
                 </div>
-                {canManage && inv.status === "pending" ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleRevokeInvite(inv.id)}
-                    className="rounded border border-border px-3 py-1.5 font-semibold text-destructive hover:bg-red-50"
-                  >
-                    Revoke
-                  </button>
-                ) : null}
-              </div>
-            ))
-          )}
-        </div>
-      </section>
+              ))
+            )}
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -720,16 +761,23 @@ export function SecuritySettingsView({
   } | null
 }) {
   const router = useRouter()
-  const [disablePassword, setDisablePassword] = useState("")
-  const [confirmDeleteEmail, setConfirmDeleteEmail] = useState("")
-  const [deleteReason, setDeleteReason] = useState("")
-  const [deletePassword, setDeletePassword] = useState("")
-  const [deleteTotpCode, setDeleteTotpCode] = useState("")
-  const [closeReason, setCloseReason] = useState("")
-  const [closePassword, setClosePassword] = useState("")
-  const [closeTotpCode, setCloseTotpCode] = useState("")
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const disableForm = useForm<z.infer<typeof disableTwoFactorSchema>>({
+    resolver: zodResolver(disableTwoFactorSchema),
+    defaultValues: { password: "" },
+  })
+
+  const closeForm = useForm<z.infer<typeof closeCompanyFormSchema>>({
+    resolver: zodResolver(closeCompanyFormSchema),
+    defaultValues: { currentPassword: "", totpCode: "", reason: "" },
+  })
+
+  const deleteForm = useForm<z.infer<typeof deleteAccountFormSchema>>({
+    resolver: zodResolver(deleteAccountFormSchema),
+    defaultValues: { confirmEmail: "", currentPassword: "", totpCode: "", reason: "" },
+  })
 
   async function handleRevokeOtherSessions() {
     setStatus(null)
@@ -742,41 +790,37 @@ export function SecuritySettingsView({
     setStatus("All other active sessions on other browsers and devices were signed out.")
   }
 
-  async function handleDisableTwoFactor(event: FormEvent) {
-    event.preventDefault()
+  async function handleDisableTwoFactor(values: z.infer<typeof disableTwoFactorSchema>) {
     setStatus(null)
     setError(null)
     const response = await authClient.twoFactor.disable({
-      password: disablePassword || undefined,
+      password: values.password || undefined,
     })
     if (response.error) {
       setError(response.error.message ?? "Unable to disable two-factor authentication.")
       return
     }
-    setDisablePassword("")
+    disableForm.reset()
     setStatus("Two-factor authentication disabled.")
     router.refresh()
   }
 
-  async function handleCloseCompany(event: FormEvent) {
+  async function handleCloseCompany(values: z.infer<typeof closeCompanyFormSchema>) {
     if (!activeCompany) {
       return
     }
-    event.preventDefault()
     setStatus(null)
     setError(null)
     try {
       await webApiFetch(`/companies/${activeCompany.id}/close`, {
         method: "POST",
         body: JSON.stringify({
-          reason: closeReason.trim() || null,
-          ...(closePassword ? { currentPassword: closePassword } : {}),
-          ...(closeTotpCode.trim() ? { totpCode: closeTotpCode.trim() } : {}),
+          reason: values.reason.trim() || null,
+          ...(values.currentPassword ? { currentPassword: values.currentPassword } : {}),
+          ...(values.totpCode.trim() ? { totpCode: values.totpCode.trim() } : {}),
         }),
       })
-      setCloseReason("")
-      setClosePassword("")
-      setCloseTotpCode("")
+      closeForm.reset()
       setStatus(
         `${activeCompany.name} was closed. You can now delete your personal account or switch workspaces.`,
       )
@@ -786,8 +830,7 @@ export function SecuritySettingsView({
     }
   }
 
-  async function handleDeleteAccount(event: FormEvent) {
-    event.preventDefault()
+  async function handleDeleteAccount(values: z.infer<typeof deleteAccountFormSchema>) {
     setStatus(null)
     setError(null)
     try {
@@ -795,10 +838,10 @@ export function SecuritySettingsView({
         method: "POST",
         body: JSON.stringify({
           source: "web_settings",
-          confirmEmail: confirmDeleteEmail.trim(),
-          reason: deleteReason.trim() || null,
-          ...(deletePassword ? { currentPassword: deletePassword } : {}),
-          ...(deleteTotpCode.trim() ? { totpCode: deleteTotpCode.trim() } : {}),
+          confirmEmail: values.confirmEmail.trim(),
+          reason: values.reason.trim() || null,
+          ...(values.currentPassword ? { currentPassword: values.currentPassword } : {}),
+          ...(values.totpCode.trim() ? { totpCode: values.totpCode.trim() } : {}),
         }),
       })
       await authClient.signOut().catch(() => undefined)
@@ -810,7 +853,7 @@ export function SecuritySettingsView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {status ? (
         <p
           role="status"
@@ -828,60 +871,62 @@ export function SecuritySettingsView({
         </p>
       ) : null}
 
-      <section className="rounded-xl border border-border bg-white p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-bold text-navy">Two-factor authentication (TOTP)</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Current status: <strong>{twoFactorEnabled ? "Enabled" : "Not enrolled"}</strong>.
-              {isStaff ? " Mandatory on all staff sessions." : ""}
-            </p>
+      <Card>
+        <CardContent className="p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-navy">Two-factor authentication (TOTP)</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Current status: <strong>{twoFactorEnabled ? "Enabled" : "Not enrolled"}</strong>.
+                {isStaff ? " Mandatory on all staff sessions." : ""}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {twoFactorEnabled ? (
+                <Link
+                  href="/recovery-codes"
+                  className="inline-flex min-h-10 items-center rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
+                >
+                  Manage backup recovery codes
+                </Link>
+              ) : (
+                <Link
+                  href="/two-factor-setup"
+                  className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
+                >
+                  Enable authenticator 2FA
+                </Link>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {twoFactorEnabled ? (
-              <Link
-                href="/recovery-codes"
-                className="inline-flex min-h-10 items-center rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
-              >
-                Manage backup recovery codes
-              </Link>
-            ) : (
-              <Link
-                href="/two-factor-setup"
-                className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
-              >
-                Enable authenticator 2FA
-              </Link>
-            )}
-          </div>
-        </div>
 
-        {twoFactorEnabled && !isStaff ? (
-          <form
-            onSubmit={(event) => void handleDisableTwoFactor(event)}
-            className="mt-5 flex flex-wrap items-end gap-3 border-t border-border pt-4"
-          >
-            <label className="text-xs font-bold text-ink">
-              Confirm password (leave blank for social-only accounts)
-              <input
-                type="password"
-                value={disablePassword}
-                onChange={(event) => setDisablePassword(event.target.value)}
-                className="mt-1 block rounded-md border border-border px-3 py-2 text-xs font-normal"
-              />
-            </label>
-            <button
-              type="submit"
-              className="min-h-9 rounded-md border border-border px-3 py-2 text-xs font-bold text-destructive hover:bg-red-50"
+          {twoFactorEnabled && !isStaff ? (
+            <form
+              onSubmit={disableForm.handleSubmit(handleDisableTwoFactor)}
+              className="mt-5 flex flex-wrap items-end gap-3 border-t border-border pt-4"
+              noValidate
             >
-              Disable 2FA
-            </button>
-          </form>
-        ) : null}
-      </section>
+              <FormTextField
+                control={disableForm.control}
+                name="password"
+                type="password"
+                label="Confirm password (leave blank for social-only accounts)"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={disableForm.formState.isSubmitting}
+                className="min-h-9 rounded-md px-3 text-xs font-bold text-destructive hover:bg-red-50"
+              >
+                Disable 2FA
+              </Button>
+            </form>
+          ) : null}
+        </CardContent>
+      </Card>
 
-      <section className="rounded-xl border border-border bg-white p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
           <div>
             <h2 className="text-base font-bold text-navy">Active sessions & devices</h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -889,15 +934,16 @@ export function SecuritySettingsView({
               mobile devices.
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="outline"
             onClick={() => void handleRevokeOtherSessions()}
-            className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy hover:bg-surface"
+            className="min-h-10 rounded-md px-4 text-xs font-bold text-navy"
           >
             Sign out all other devices
-          </button>
-        </div>
-      </section>
+          </Button>
+        </CardContent>
+      </Card>
 
       {activeCompany?.isAdmin ? (
         <section className="rounded-xl border border-amber-200 bg-white p-6">
@@ -914,44 +960,36 @@ export function SecuritySettingsView({
             .
           </p>
           <form
-            onSubmit={(event) => void handleCloseCompany(event)}
-            className="mt-4 max-w-md space-y-3"
+            onSubmit={closeForm.handleSubmit(handleCloseCompany)}
+            className="mt-4 flex max-w-md flex-col gap-3"
+            noValidate
           >
-            <label className="block text-xs font-bold text-ink">
-              Current password (if password account)
-              <input
-                type="password"
-                value={closePassword}
-                onChange={(event) => setClosePassword(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-              />
-            </label>
-            <label className="block text-xs font-bold text-ink">
-              Or 6-digit authenticator code (if 2FA enabled)
-              <input
-                type="text"
-                inputMode="numeric"
-                value={closeTotpCode}
-                onChange={(event) => setCloseTotpCode(event.target.value)}
-                placeholder="123456"
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-              />
-            </label>
-            <label className="block text-xs font-bold text-ink">
-              Closure reason (optional)
-              <input
-                type="text"
-                value={closeReason}
-                onChange={(event) => setCloseReason(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-              />
-            </label>
-            <button
+            <FormTextField
+              control={closeForm.control}
+              name="currentPassword"
+              type="password"
+              label="Current password (if password account)"
+            />
+            <FormTextField
+              control={closeForm.control}
+              name="totpCode"
+              label="Or 6-digit authenticator code (if 2FA enabled)"
+              inputMode="numeric"
+              placeholder="123456"
+            />
+            <FormTextField
+              control={closeForm.control}
+              name="reason"
+              label="Closure reason (optional)"
+            />
+            <Button
               type="submit"
-              className="min-h-10 rounded-md border border-amber-400 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              variant="outline"
+              disabled={closeForm.formState.isSubmitting}
+              className="min-h-10 w-fit rounded-md border-amber-400 bg-amber-50 px-4 text-xs font-bold text-amber-950 hover:bg-amber-100"
             >
               Close company workspace
-            </button>
+            </Button>
           </form>
         </section>
       ) : null}
@@ -968,55 +1006,38 @@ export function SecuritySettingsView({
         </p>
 
         <form
-          onSubmit={(event) => void handleDeleteAccount(event)}
-          className="mt-4 max-w-md space-y-3"
+          onSubmit={deleteForm.handleSubmit(handleDeleteAccount)}
+          className="mt-4 flex max-w-md flex-col gap-3"
+          noValidate
         >
-          <label className="block text-xs font-bold text-ink">
-            Type <code>{email}</code> to confirm
-            <input
-              type="email"
-              required
-              value={confirmDeleteEmail}
-              onChange={(event) => setConfirmDeleteEmail(event.target.value)}
-              placeholder={email}
-              className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Current password (if password account)
-            <input
-              type="password"
-              value={deletePassword}
-              onChange={(event) => setDeletePassword(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Or 6-digit authenticator code (if 2FA enabled)
-            <input
-              type="text"
-              inputMode="numeric"
-              value={deleteTotpCode}
-              onChange={(event) => setDeleteTotpCode(event.target.value)}
-              placeholder="123456"
-              className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <label className="block text-xs font-bold text-ink">
-            Reason (optional)
-            <input
-              type="text"
-              value={deleteReason}
-              onChange={(event) => setDeleteReason(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <button
+          <FormTextField
+            control={deleteForm.control}
+            name="confirmEmail"
+            type="email"
+            label={`Type ${email} to confirm`}
+            placeholder={email}
+          />
+          <FormTextField
+            control={deleteForm.control}
+            name="currentPassword"
+            type="password"
+            label="Current password (if password account)"
+          />
+          <FormTextField
+            control={deleteForm.control}
+            name="totpCode"
+            label="Or 6-digit authenticator code (if 2FA enabled)"
+            inputMode="numeric"
+            placeholder="123456"
+          />
+          <FormTextField control={deleteForm.control} name="reason" label="Reason (optional)" />
+          <Button
             type="submit"
-            className="min-h-10 rounded-md bg-destructive px-4 py-2 text-xs font-bold text-white"
+            disabled={deleteForm.formState.isSubmitting}
+            className="min-h-10 w-fit rounded-md bg-destructive px-4 text-xs font-bold text-white hover:bg-destructive/90"
           >
             Delete account
-          </button>
+          </Button>
         </form>
       </section>
     </div>
@@ -1029,29 +1050,34 @@ export function PreferencesSettingsForm({
   readonly initialPreferences: UserPreferencesDetail
 }) {
   const router = useRouter()
-  const [shipmentUpdatesEmail, setShipmentUpdatesEmail] = useState(
-    initialPreferences.shipmentUpdatesEmail,
-  )
-  const [billingUpdatesEmail, setBillingUpdatesEmail] = useState(
-    initialPreferences.billingUpdatesEmail,
-  )
-  const [marketingOptIn, setMarketingOptIn] = useState(initialPreferences.marketingOptIn)
-  const [timezone, setTimezone] = useState(initialPreferences.timezone)
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleSave(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<
+    z.input<typeof updatePreferencesSchema>,
+    unknown,
+    z.output<typeof updatePreferencesSchema>
+  >({
+    resolver: zodResolver(updatePreferencesSchema),
+    defaultValues: {
+      shipmentUpdatesEmail: initialPreferences.shipmentUpdatesEmail,
+      billingUpdatesEmail: initialPreferences.billingUpdatesEmail,
+      marketingOptIn: initialPreferences.marketingOptIn,
+      timezone: initialPreferences.timezone,
+    },
+  })
+
+  async function handleSave(values: z.output<typeof updatePreferencesSchema>) {
     setStatus(null)
     setError(null)
     try {
       await webApiFetch("/me/preferences", {
         method: "PATCH",
         body: JSON.stringify({
-          shipmentUpdatesEmail,
-          billingUpdatesEmail,
-          marketingOptIn,
-          timezone: timezone.trim() || "UTC",
+          shipmentUpdatesEmail: values.shipmentUpdatesEmail,
+          billingUpdatesEmail: values.billingUpdatesEmail,
+          marketingOptIn: values.marketingOptIn,
+          timezone: values.timezone?.trim() || "UTC",
         }),
       })
       setStatus("Notification preferences saved.")
@@ -1062,67 +1088,54 @@ export function PreferencesSettingsForm({
   }
 
   return (
-    <form
-      onSubmit={(event) => void handleSave(event)}
-      className="space-y-4 rounded-xl border border-border bg-white p-6"
-    >
-      <label className="flex items-center gap-3 text-sm font-medium text-ink">
-        <input
-          type="checkbox"
-          checked={shipmentUpdatesEmail}
-          onChange={(event) => setShipmentUpdatesEmail(event.target.checked)}
-          className="size-4"
-        />
-        <span>Receive shipment status and handoff email notifications</span>
-      </label>
-      <label className="flex items-center gap-3 text-sm font-medium text-ink">
-        <input
-          type="checkbox"
-          checked={billingUpdatesEmail}
-          onChange={(event) => setBillingUpdatesEmail(event.target.checked)}
-          className="size-4"
-        />
-        <span>Receive billing, invoice, and settlement notifications</span>
-      </label>
-      <label className="flex items-center gap-3 text-sm font-medium text-ink">
-        <input
-          type="checkbox"
-          checked={marketingOptIn}
-          onChange={(event) => setMarketingOptIn(event.target.checked)}
-          className="size-4"
-        />
-        <span>Receive ShipSwift product and route announcements</span>
-      </label>
+    <Card>
+      <CardContent className="p-6">
+        <form onSubmit={form.handleSubmit(handleSave)} className="flex flex-col gap-4" noValidate>
+          <FormCheckboxField
+            control={form.control}
+            name="shipmentUpdatesEmail"
+            label="Receive shipment status and handoff email notifications"
+          />
+          <FormCheckboxField
+            control={form.control}
+            name="billingUpdatesEmail"
+            label="Receive billing, invoice, and settlement notifications"
+          />
+          <FormCheckboxField
+            control={form.control}
+            name="marketingOptIn"
+            label="Receive ShipSwift product and route announcements"
+          />
 
-      <label className="block max-w-xs text-xs font-bold text-ink">
-        Preferred timezone
-        <input
-          type="text"
-          value={timezone}
-          onChange={(event) => setTimezone(event.target.value)}
-          placeholder="UTC"
-          className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal"
-        />
-      </label>
+          <FormTextField
+            control={form.control}
+            name="timezone"
+            label="Preferred timezone"
+            placeholder="UTC"
+            containerClassName="max-w-xs"
+          />
 
-      {status ? (
-        <p role="status" className="text-xs font-semibold text-emerald-900">
-          {status}
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="text-xs font-semibold text-destructive">
-          {error}
-        </p>
-      ) : null}
+          {status ? (
+            <p role="status" className="text-xs font-semibold text-emerald-900">
+              {status}
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-xs font-semibold text-destructive">
+              {error}
+            </p>
+          ) : null}
 
-      <button
-        type="submit"
-        className="min-h-11 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
-      >
-        Save preferences
-      </button>
-    </form>
+          <Button
+            type="submit"
+            disabled={form.formState.isSubmitting}
+            className="min-h-11 w-fit rounded-md px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
+          >
+            Save preferences
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -1134,31 +1147,37 @@ export function BillingSettingsForm({
   readonly canEdit: boolean
 }) {
   const router = useRouter()
-  const [billingName, setBillingName] = useState(profile.billingName)
-  const [billingEmail, setBillingEmail] = useState(profile.billingEmail)
-  const [taxId, setTaxId] = useState(profile.taxId ?? "")
-  const [addressLine1, setAddressLine1] = useState(profile.addressLine1 ?? "")
-  const [city, setCity] = useState(profile.city ?? "")
-  const [country, setCountry] = useState(profile.country)
-  const [currency, setCurrency] = useState(profile.currency)
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleSave(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<
+    z.input<typeof updateBillingSettingsSchema>,
+    unknown,
+    z.output<typeof updateBillingSettingsSchema>
+  >({
+    resolver: zodResolver(updateBillingSettingsSchema),
+    defaultValues: {
+      billingName: profile.billingName,
+      billingEmail: profile.billingEmail,
+      taxId: profile.taxId ?? "",
+      addressLine1: profile.addressLine1 ?? "",
+      city: profile.city ?? "",
+      country: profile.country,
+      currency: profile.currency,
+    },
+  })
+
+  async function handleSave(values: z.output<typeof updateBillingSettingsSchema>) {
     setStatus(null)
     setError(null)
     try {
       await webApiFetch(`/companies/${profile.companyId}/billing-settings`, {
         method: "PATCH",
         body: JSON.stringify({
-          billingName: billingName.trim(),
-          billingEmail: billingEmail.trim(),
-          taxId: taxId.trim() || null,
-          addressLine1: addressLine1.trim() || null,
-          city: city.trim() || null,
-          country: country.trim(),
-          currency: currency.trim().toUpperCase(),
+          ...values,
+          taxId: values.taxId || null,
+          addressLine1: values.addressLine1 || null,
+          city: values.city || null,
         }),
       })
       setStatus("Billing identity updated.")
@@ -1169,102 +1188,74 @@ export function BillingSettingsForm({
   }
 
   return (
-    <form
-      onSubmit={(event) => void handleSave(event)}
-      className="space-y-4 rounded-xl border border-border bg-white p-6"
-    >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="block text-xs font-bold text-ink">
-          Billing legal name
-          <input
+    <Card>
+      <CardContent className="p-6">
+        <form onSubmit={form.handleSubmit(handleSave)} className="flex flex-col gap-4" noValidate>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormTextField
+              control={form.control}
+              name="billingName"
+              label="Billing legal name"
+              disabled={!canEdit}
+            />
+            <FormTextField
+              control={form.control}
+              name="billingEmail"
+              type="email"
+              label="Billing email"
+              disabled={!canEdit}
+            />
+            <FormTextField
+              control={form.control}
+              name="taxId"
+              label="Tax / VAT registration ID"
+              disabled={!canEdit}
+            />
+            <FormTextField
+              control={form.control}
+              name="currency"
+              label="Billing currency (ISO 4217)"
+              maxLength={3}
+              disabled={!canEdit}
+              className="uppercase"
+            />
+            <FormTextField
+              control={form.control}
+              name="country"
+              label="Country"
+              disabled={!canEdit}
+            />
+            <FormTextField control={form.control} name="city" label="City" disabled={!canEdit} />
+          </div>
+          <FormTextField
+            control={form.control}
+            name="addressLine1"
+            label="Billing address"
             disabled={!canEdit}
-            required
-            value={billingName}
-            onChange={(event) => setBillingName(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
           />
-        </label>
-        <label className="block text-xs font-bold text-ink">
-          Billing email
-          <input
-            disabled={!canEdit}
-            type="email"
-            required
-            value={billingEmail}
-            onChange={(event) => setBillingEmail(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
-          />
-        </label>
-        <label className="block text-xs font-bold text-ink">
-          Tax / VAT registration ID
-          <input
-            disabled={!canEdit}
-            value={taxId}
-            onChange={(event) => setTaxId(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
-          />
-        </label>
-        <label className="block text-xs font-bold text-ink">
-          Billing currency (ISO 4217)
-          <input
-            disabled={!canEdit}
-            maxLength={3}
-            minLength={3}
-            required
-            value={currency}
-            onChange={(event) => setCurrency(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal uppercase disabled:bg-surface"
-          />
-        </label>
-        <label className="block text-xs font-bold text-ink">
-          Country
-          <input
-            disabled={!canEdit}
-            required
-            value={country}
-            onChange={(event) => setCountry(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
-          />
-        </label>
-        <label className="block text-xs font-bold text-ink">
-          City
-          <input
-            disabled={!canEdit}
-            value={city}
-            onChange={(event) => setCity(event.target.value)}
-            className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
-          />
-        </label>
-      </div>
-      <label className="block text-xs font-bold text-ink">
-        Billing address
-        <input
-          disabled={!canEdit}
-          value={addressLine1}
-          onChange={(event) => setAddressLine1(event.target.value)}
-          className="mt-1.5 w-full rounded-md border border-border px-3 py-2 text-sm font-normal disabled:bg-surface"
-        />
-      </label>
 
-      {status ? (
-        <p role="status" className="text-xs font-semibold text-emerald-900">
-          {status}
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="text-xs font-semibold text-destructive">
-          {error}
-        </p>
-      ) : null}
+          {status ? (
+            <p role="status" className="text-xs font-semibold text-emerald-900">
+              {status}
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-xs font-semibold text-destructive">
+              {error}
+            </p>
+          ) : null}
 
-      {canEdit ? (
-        <button
-          type="submit"
-          className="min-h-11 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
-        >
-          Save billing settings
-        </button>
-      ) : null}
-    </form>
+          {canEdit ? (
+            <Button
+              type="submit"
+              disabled={form.formState.isSubmitting}
+              className="min-h-11 w-fit rounded-md px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
+            >
+              Save billing settings
+            </Button>
+          ) : null}
+        </form>
+      </CardContent>
+    </Card>
   )
 }
