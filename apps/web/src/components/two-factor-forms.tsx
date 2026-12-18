@@ -1,15 +1,42 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import { ArrowRight, CheckCircle2, Shield } from "lucide-react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { type FormEvent, useState } from "react"
+import { useState } from "react"
+import { useForm } from "react-hook-form"
 import QRCode from "react-qr-code"
+import { z } from "zod"
 
+import { Button } from "@/components/ui/button"
+import { FormCheckboxField, FormTextField } from "@/components/ui/form-field"
 import { authClient } from "@/lib/auth-client"
 import { normalizeSafeNext, resolvePostAuthDestination } from "@/lib/post-auth-route"
 
 const BACKUP_CODES_SESSION_KEY = "shipswift-pending-backup-codes"
+
+const twoFactorStartSchema = z.object({
+  password: z.string(),
+})
+
+const totpCodeSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app."),
+})
+
+const regenerateBackupCodesSchema = z.object({
+  password: z.string(),
+  confirmedReplace: z.boolean().refine((val) => val, {
+    message: "Confirm invalidation of all existing backup codes before generating new ones.",
+  }),
+})
+
+const recoveryCodeSchema = z.object({
+  code: z.string().trim().min(4, "Enter one unused backup code."),
+})
 
 function extractTotpSecret(totpUri: string): string | null {
   try {
@@ -25,68 +52,65 @@ export function TwoFactorSetupView() {
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
 
-  const [password, setPassword] = useState("")
   const [totpUri, setTotpUri] = useState<string | null>(null)
-  const [verificationCode, setVerificationCode] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
 
-  async function handleStartSetup(event: FormEvent) {
-    event.preventDefault()
+  const startForm = useForm<z.infer<typeof twoFactorStartSchema>>({
+    resolver: zodResolver(twoFactorStartSchema),
+    defaultValues: { password: "" },
+  })
+
+  const confirmForm = useForm<z.infer<typeof totpCodeSchema>>({
+    resolver: zodResolver(totpCodeSchema),
+    defaultValues: { code: "" },
+  })
+
+  async function handleStartSetup(values: z.infer<typeof twoFactorStartSchema>) {
     setError(null)
-    setBusy(true)
-
-    try {
-      const response = await authClient.twoFactor.enable({
-        ...(password.trim() ? { password } : {}),
-        issuer: "ShipSwift",
-      })
-      if (response.error || !response.data) {
-        setError(response.error?.message ?? "Unable to initialize authenticator setup.")
-        return
-      }
-
-      const data = response.data as { totpURI?: string; backupCodes?: string[] }
-      if (!data.totpURI) {
-        setError("Authenticator setup did not return a TOTP URI.")
-        return
-      }
-
-      if (data.backupCodes && data.backupCodes.length > 0) {
-        sessionStorage.setItem(BACKUP_CODES_SESSION_KEY, JSON.stringify(data.backupCodes))
-      }
-      setTotpUri(data.totpURI)
-    } finally {
-      setBusy(false)
+    const response = await authClient.twoFactor.enable({
+      ...(values.password.trim() ? { password: values.password } : {}),
+      issuer: "ShipSwift",
+    })
+    if (response.error || !response.data) {
+      setError(response.error?.message ?? "Unable to initialize authenticator setup.")
+      return
     }
+
+    const data = response.data as { totpURI?: string; backupCodes?: string[] }
+    if (!data.totpURI) {
+      setError("Authenticator setup did not return a TOTP URI.")
+      return
+    }
+
+    if (data.backupCodes && data.backupCodes.length > 0) {
+      sessionStorage.setItem(BACKUP_CODES_SESSION_KEY, JSON.stringify(data.backupCodes))
+    }
+    setTotpUri(data.totpURI)
   }
 
-  async function handleConfirmCode(event: FormEvent) {
-    event.preventDefault()
+  async function handleConfirmCode(values: z.infer<typeof totpCodeSchema>) {
     setError(null)
-    setBusy(true)
-
-    try {
-      const response = await authClient.twoFactor.verifyTotp({
-        code: verificationCode.trim(),
-      })
-      if (response.error) {
-        setError(response.error.message ?? "Enter the 6-digit code from your authenticator app.")
-        return
-      }
-
-      router.push(
-        nextParam ? `/recovery-codes?next=${encodeURIComponent(nextParam)}` : "/recovery-codes",
-      )
-      router.refresh()
-    } finally {
-      setBusy(false)
+    const response = await authClient.twoFactor.verifyTotp({
+      code: values.code.trim(),
+    })
+    if (response.error) {
+      setError(response.error.message ?? "Enter the 6-digit code from your authenticator app.")
+      return
     }
+
+    router.push(
+      nextParam ? `/recovery-codes?next=${encodeURIComponent(nextParam)}` : "/recovery-codes",
+    )
+    router.refresh()
   }
 
   if (!totpUri) {
     return (
-      <form onSubmit={(event) => void handleStartSetup(event)} className="space-y-4">
+      <form
+        onSubmit={startForm.handleSubmit(handleStartSetup)}
+        className="flex flex-col gap-4"
+        noValidate
+      >
         <div className="flex items-start gap-3 rounded-lg border border-border bg-surface p-4 text-xs">
           <Shield className="mt-0.5 size-5 shrink-0 text-orange-text" aria-hidden="true" />
           <p className="text-muted-foreground">
@@ -95,16 +119,14 @@ export function TwoFactorSetupView() {
           </p>
         </div>
 
-        <label className="block text-xs font-bold text-ink">
-          Account password (required for password-based accounts)
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder="Leave blank if using social sign-in only"
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-          />
-        </label>
+        <FormTextField
+          control={startForm.control}
+          name="password"
+          type="password"
+          label="Account password (required for password-based accounts)"
+          placeholder="Leave blank if using social sign-in only"
+          className="py-2.5"
+        />
 
         {error ? (
           <p
@@ -115,14 +137,18 @@ export function TwoFactorSetupView() {
           </p>
         ) : null}
 
-        <button
+        <Button
           type="submit"
-          disabled={busy}
-          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+          disabled={startForm.formState.isSubmitting}
+          className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
-          <span>{busy ? "Generating authenticator key..." : "Generate authenticator QR"}</span>
+          <span>
+            {startForm.formState.isSubmitting
+              ? "Generating authenticator key..."
+              : "Generate authenticator QR"}
+          </span>
           <ArrowRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </form>
     )
   }
@@ -130,7 +156,7 @@ export function TwoFactorSetupView() {
   const secret = extractTotpSecret(totpUri)
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-col items-center rounded-xl border border-border bg-surface p-6">
         <div className="rounded-lg bg-white p-3">
           <QRCode value={totpUri} size={172} />
@@ -147,22 +173,20 @@ export function TwoFactorSetupView() {
         ) : null}
       </div>
 
-      <form onSubmit={(event) => void handleConfirmCode(event)} className="space-y-4">
-        <label className="block text-xs font-bold text-ink">
-          Enter 6-digit authenticator code to activate
-          <input
-            type="text"
-            inputMode="numeric"
-            required
-            pattern="[0-9]{6}"
-            minLength={6}
-            maxLength={6}
-            value={verificationCode}
-            onChange={(event) => setVerificationCode(event.target.value)}
-            placeholder="000000"
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal tracking-widest"
-          />
-        </label>
+      <form
+        onSubmit={confirmForm.handleSubmit(handleConfirmCode)}
+        className="flex flex-col gap-4"
+        noValidate
+      >
+        <FormTextField
+          control={confirmForm.control}
+          name="code"
+          label="Enter 6-digit authenticator code to activate"
+          inputMode="numeric"
+          maxLength={6}
+          placeholder="000000"
+          className="py-2.5 tracking-widest"
+        />
 
         {error ? (
           <p
@@ -173,14 +197,18 @@ export function TwoFactorSetupView() {
           </p>
         ) : null}
 
-        <button
+        <Button
           type="submit"
-          disabled={busy}
-          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+          disabled={confirmForm.formState.isSubmitting}
+          className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
-          <span>{busy ? "Verifying code..." : "Verify & enable two-factor"}</span>
+          <span>
+            {confirmForm.formState.isSubmitting
+              ? "Verifying code..."
+              : "Verify & enable two-factor"}
+          </span>
           <ArrowRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </form>
     </div>
   )
@@ -190,48 +218,39 @@ export function TwoFactorVerifyForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
-
-  const [code, setCode] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<z.infer<typeof totpCodeSchema>>({
+    resolver: zodResolver(totpCodeSchema),
+    defaultValues: { code: "" },
+  })
+
+  async function handleSubmit(values: z.infer<typeof totpCodeSchema>) {
     setError(null)
-    setSubmitting(true)
-    try {
-      const response = await authClient.twoFactor.verifyTotp({
-        code: code.trim(),
-      })
-      if (response.error) {
-        setError(response.error.message ?? "Invalid two-factor verification code.")
-        return
-      }
-      const destination = await resolvePostAuthDestination(nextParam)
-      router.push(destination)
-      router.refresh()
-    } finally {
-      setSubmitting(false)
+    const response = await authClient.twoFactor.verifyTotp({
+      code: values.code.trim(),
+    })
+    if (response.error) {
+      setError(response.error.message ?? "Invalid two-factor verification code.")
+      return
     }
+    const destination = await resolvePostAuthDestination(nextParam)
+    router.push(destination)
+    router.refresh()
   }
 
   return (
-    <div className="space-y-4">
-      <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="block text-xs font-bold text-ink">
-          6-digit verification code
-          <input
-            type="text"
-            inputMode="numeric"
-            required
-            minLength={6}
-            maxLength={6}
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            placeholder="000000"
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal tracking-widest"
-          />
-        </label>
+    <div className="flex flex-col gap-4">
+      <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+        <FormTextField
+          control={form.control}
+          name="code"
+          label="6-digit verification code"
+          inputMode="numeric"
+          maxLength={6}
+          placeholder="000000"
+          className="py-2.5 tracking-widest"
+        />
         {error ? (
           <p
             role="alert"
@@ -240,14 +259,14 @@ export function TwoFactorVerifyForm() {
             {error}
           </p>
         ) : null}
-        <button
+        <Button
           type="submit"
-          disabled={submitting}
-          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+          disabled={form.formState.isSubmitting}
+          className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
-          <span>{submitting ? "Verifying..." : "Verify session"}</span>
+          <span>{form.formState.isSubmitting ? "Verifying..." : "Verify session"}</span>
           <ArrowRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </form>
 
       <Link
@@ -281,39 +300,30 @@ export function RecoveryCodesView() {
       return null
     }
   })
-  const [password, setPassword] = useState("")
-  const [confirmedReplace, setConfirmedReplace] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
 
-  async function handleRegenerate(event: FormEvent) {
-    event.preventDefault()
-    if (!confirmedReplace) {
-      setError("Confirm invalidation of all existing backup codes before generating new ones.")
+  const form = useForm<z.infer<typeof regenerateBackupCodesSchema>>({
+    resolver: zodResolver(regenerateBackupCodesSchema),
+    defaultValues: { password: "", confirmedReplace: false },
+  })
+
+  async function handleRegenerate(values: z.infer<typeof regenerateBackupCodesSchema>) {
+    setError(null)
+    const response = await authClient.twoFactor.generateBackupCodes({
+      password: values.password || undefined,
+    })
+    if (response.error || !response.data) {
+      setError(response.error?.message ?? "Unable to generate new backup codes.")
       return
     }
-    setError(null)
-    setBusy(true)
-
-    try {
-      const response = await authClient.twoFactor.generateBackupCodes({
-        password: password || undefined,
-      })
-      if (response.error || !response.data) {
-        setError(response.error?.message ?? "Unable to generate new backup codes.")
-        return
-      }
-      setCodes(response.data.backupCodes)
-      setConfirmedReplace(false)
-    } finally {
-      setBusy(false)
-    }
+    setCodes(response.data.backupCodes)
+    form.setValue("confirmedReplace", false)
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       {codes && codes.length > 0 ? (
-        <div className="space-y-3 rounded-xl border border-border bg-surface p-5">
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5">
           <div className="flex items-center gap-2 text-xs font-bold text-navy">
             <CheckCircle2 className="size-4 text-orange-text" aria-hidden="true" />
             <span>Save these single-use recovery codes securely</span>
@@ -337,43 +347,38 @@ export function RecoveryCodesView() {
       )}
 
       <form
-        onSubmit={(event) => void handleRegenerate(event)}
-        className="space-y-3 border-t border-border pt-4"
+        onSubmit={form.handleSubmit(handleRegenerate)}
+        className="flex flex-col gap-3 border-t border-border pt-4"
+        noValidate
       >
-        <label className="block text-xs font-bold text-ink">
-          Confirm password to generate replacement codes
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder="Your account password"
-            className="mt-1 w-full rounded-md border border-border bg-white px-3 py-2 text-sm font-normal"
-          />
-        </label>
-        <label className="flex items-start gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={confirmedReplace}
-            onChange={(event) => setConfirmedReplace(event.target.checked)}
-            className="mt-0.5 size-4"
-          />
-          <span>I understand generating new codes invalidates all previous recovery codes.</span>
-        </label>
+        <FormTextField
+          control={form.control}
+          name="password"
+          type="password"
+          label="Confirm password to generate replacement codes"
+          placeholder="Your account password"
+        />
+        <FormCheckboxField
+          control={form.control}
+          name="confirmedReplace"
+          label="I understand generating new codes invalidates all previous recovery codes."
+        />
         {error ? (
           <p role="alert" className="text-xs font-semibold text-destructive">
             {error}
           </p>
         ) : null}
-        <button
+        <Button
           type="submit"
-          disabled={busy}
-          className="inline-flex min-h-10 items-center rounded-md border border-border bg-white px-4 py-2 text-xs font-bold text-navy hover:bg-surface"
+          variant="outline"
+          disabled={form.formState.isSubmitting}
+          className="min-h-10 w-fit rounded-md px-4 text-xs font-bold text-navy"
         >
-          {busy ? "Generating codes..." : "Generate new backup codes"}
-        </button>
+          {form.formState.isSubmitting ? "Generating codes..." : "Generate new backup codes"}
+        </Button>
       </form>
 
-      <button
+      <Button
         type="button"
         onClick={() =>
           void resolvePostAuthDestination(nextParam).then((dest) => {
@@ -381,11 +386,11 @@ export function RecoveryCodesView() {
             router.refresh()
           })
         }
-        className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+        className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
       >
         <span>Continue to workspace</span>
         <ArrowRight className="size-4" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   )
 }
@@ -394,45 +399,37 @@ export function RecoveryCodeForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
-
-  const [code, setCode] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<z.infer<typeof recoveryCodeSchema>>({
+    resolver: zodResolver(recoveryCodeSchema),
+    defaultValues: { code: "" },
+  })
+
+  async function handleSubmit(values: z.infer<typeof recoveryCodeSchema>) {
     setError(null)
-    setSubmitting(true)
-    try {
-      const response = await authClient.twoFactor.verifyBackupCode({
-        code: code.trim(),
-      })
-      if (response.error) {
-        setError(response.error.message ?? "Recovery code was invalid or already used.")
-        return
-      }
-      const destination = await resolvePostAuthDestination(nextParam)
-      router.push(destination)
-      router.refresh()
-    } finally {
-      setSubmitting(false)
+    const response = await authClient.twoFactor.verifyBackupCode({
+      code: values.code.trim(),
+    })
+    if (response.error) {
+      setError(response.error.message ?? "Recovery code was invalid or already used.")
+      return
     }
+    const destination = await resolvePostAuthDestination(nextParam)
+    router.push(destination)
+    router.refresh()
   }
 
   return (
-    <div className="space-y-4">
-      <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="block text-xs font-bold text-ink">
-          Single-use recovery code
-          <input
-            type="text"
-            required
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            placeholder="Enter one unused backup code"
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 font-mono text-sm"
-          />
-        </label>
+    <div className="flex flex-col gap-4">
+      <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+        <FormTextField
+          control={form.control}
+          name="code"
+          label="Single-use recovery code"
+          placeholder="Enter one unused backup code"
+          className="py-2.5 font-mono"
+        />
         {error ? (
           <p
             role="alert"
@@ -441,14 +438,16 @@ export function RecoveryCodeForm() {
             {error}
           </p>
         ) : null}
-        <button
+        <Button
           type="submit"
-          disabled={submitting}
-          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+          disabled={form.formState.isSubmitting}
+          className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
-          <span>{submitting ? "Verifying recovery code..." : "Verify recovery code"}</span>
+          <span>
+            {form.formState.isSubmitting ? "Verifying recovery code..." : "Verify recovery code"}
+          </span>
           <ArrowRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </form>
       <Link
         href={

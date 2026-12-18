@@ -1,10 +1,17 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import { ArrowRight, CheckCircle2, Users } from "lucide-react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { type FormEvent, useEffect, useId, useState } from "react"
+import { useEffect, useState } from "react"
+import { useForm } from "react-hook-form"
+import { z } from "zod"
 
+import { Button } from "@/components/ui/button"
+import { FormCheckboxField, FormSelectField, FormTextField } from "@/components/ui/form-field"
+import { SERVICE_MODES } from "@/contracts/common"
+import { createCompanySchema } from "@/contracts/companies"
 import { authClient } from "@/lib/auth-client"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import {
@@ -13,53 +20,46 @@ import {
   resolvePostAuthDestination,
 } from "@/lib/post-auth-route"
 
-function PasswordInput({
-  label,
-  name,
-  value,
-  onChange,
-  autoComplete,
-  placeholder = "At least 8 characters",
-}: {
-  readonly label: string
-  readonly name: string
-  readonly value: string
-  readonly onChange: (value: string) => void
-  readonly autoComplete: string
-  readonly placeholder?: string
-}) {
-  const inputId = useId()
-  const [visible, setVisible] = useState(false)
-  return (
-    <div>
-      <label htmlFor={inputId} className="block text-xs font-bold text-ink">
-        {label}
-      </label>
-      <div className="mt-1.5 flex items-center rounded-md border border-border bg-white focus-within:border-orange">
-        <input
-          id={inputId}
-          name={name}
-          type={visible ? "text" : "password"}
-          autoComplete={autoComplete}
-          required
-          minLength={8}
-          maxLength={128}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
-          className="w-full bg-transparent px-3 py-2.5 text-sm font-normal outline-none"
-        />
-        <button
-          type="button"
-          onClick={() => setVisible((prev) => !prev)}
-          className="px-3 text-xs font-semibold text-muted-foreground hover:text-ink"
-        >
-          {visible ? "Hide" : "Show"}
-        </button>
-      </div>
-    </div>
-  )
-}
+const loginSchema = z.object({
+  email: z.string().trim().email("Enter a valid work email address."),
+  password: z.string().min(1, "Enter your password."),
+})
+
+const signupSchema = z.object({
+  name: z.string().trim().min(2, "Enter your full name."),
+  email: z.string().trim().email("Enter a valid work email address."),
+  password: z.string().min(8, "Password must be at least 8 characters.").max(128),
+  acceptedTerms: z.boolean().refine((val) => val, {
+    message: "Accept the Terms of use and Privacy policy to create an account.",
+  }),
+})
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email("Enter a valid work email address."),
+})
+
+const resetPasswordSchema = z
+  .object({
+    password: z.string().min(8, "Password must be at least 8 characters.").max(128),
+    confirm: z.string().min(8, "Confirm your new password."),
+  })
+  .refine((data) => data.password === data.confirm, {
+    message: "Passwords do not match.",
+    path: ["confirm"],
+  })
+
+const resendVerificationSchema = z.object({
+  email: z.string().trim().email("Enter a valid work email address."),
+})
+
+const onboardingFormSchema = createCompanySchema
+
+const SERVICE_OPTIONS = SERVICE_MODES.map((mode) => ({ value: mode, label: mode }))
+const CADENCE_OPTIONS = [
+  { value: "A few shipments a month", label: "A few shipments a month" },
+  { value: "Weekly shipments", label: "Weekly shipments" },
+  { value: "Daily shipments", label: "Daily shipments" },
+] as const
 
 export function LoginForm({
   socialProviders,
@@ -69,21 +69,19 @@ export function LoginForm({
   const router = useRouter()
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
-
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<z.infer<typeof loginSchema>>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: "", password: "" },
+  })
+
+  async function handleSubmit(values: z.infer<typeof loginSchema>) {
     setError(null)
-    setSubmitting(true)
-
     try {
       const response = await authClient.signIn.email({
-        email: email.trim(),
-        password,
+        email: values.email.trim(),
+        password: values.password,
       })
 
       if (response.error) {
@@ -106,8 +104,6 @@ export function LoginForm({
       router.refresh()
     } catch {
       setError("Unable to complete sign-in right now.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
@@ -124,51 +120,52 @@ export function LoginForm({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       {socialProviders.google || socialProviders.apple ? (
-        <div className="space-y-2.5 border-b border-border pb-5">
+        <div className="flex flex-col gap-2.5 border-b border-border pb-5">
           {socialProviders.google ? (
-            <button
+            <Button
               type="button"
+              variant="outline"
               onClick={() => void handleSocialSignIn("google")}
-              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-white px-4 py-2 text-sm font-semibold text-ink hover:bg-surface"
+              className="min-h-11 w-full rounded-md text-sm font-semibold text-ink hover:bg-surface"
             >
               Continue with Google
-            </button>
+            </Button>
           ) : null}
           {socialProviders.apple ? (
-            <button
+            <Button
               type="button"
+              variant="navy"
               onClick={() => void handleSocialSignIn("apple")}
-              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md bg-navy px-4 py-2 text-sm font-semibold text-white"
+              className="min-h-11 w-full rounded-md text-sm font-semibold"
             >
               Continue with Apple
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
 
-      <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-        <label className="block text-xs font-bold text-ink">
-          Work email
-          <input
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="you@company.com"
-            className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-          />
-        </label>
+      <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+        <FormTextField
+          control={form.control}
+          name="email"
+          type="email"
+          label="Work email"
+          autoComplete="email"
+          placeholder="you@company.com"
+          className="py-2.5"
+        />
 
-        <PasswordInput
-          label="Password"
+        <FormTextField
+          control={form.control}
           name="password"
-          value={password}
-          onChange={setPassword}
+          type="password"
+          label="Password"
           autoComplete="current-password"
+          placeholder="At least 8 characters"
+          allowPasswordToggle
+          className="py-2.5"
         />
 
         <div className="flex items-center justify-between text-xs">
@@ -189,14 +186,14 @@ export function LoginForm({
           </p>
         ) : null}
 
-        <button
+        <Button
           type="submit"
-          disabled={submitting}
-          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
+          disabled={form.formState.isSubmitting}
+          className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
         >
-          <span>{submitting ? "Signing in..." : "Sign in"}</span>
+          <span>{form.formState.isSubmitting ? "Signing in..." : "Sign in"}</span>
           <ArrowRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </form>
     </div>
   )
@@ -207,28 +204,26 @@ export function SignupForm() {
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
 
-  const [name, setName] = useState("")
-  const [email, setEmail] = useState(searchParams.get("email") ?? "")
-  const [password, setPassword] = useState("")
-  const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pendingVerification, setPendingVerification] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (!acceptedTerms) {
-      setError("Accept the Terms of use and Privacy policy to create an account.")
-      return
-    }
+  const form = useForm<z.infer<typeof signupSchema>>({
+    resolver: zodResolver(signupSchema),
+    defaultValues: {
+      name: "",
+      email: searchParams.get("email") ?? "",
+      password: "",
+      acceptedTerms: false,
+    },
+  })
+
+  async function handleSubmit(values: z.infer<typeof signupSchema>) {
     setError(null)
-    setSubmitting(true)
-
     try {
       const response = await authClient.signUp.email({
-        name: name.trim(),
-        email: email.trim(),
-        password,
+        name: values.name.trim(),
+        email: values.email.trim(),
+        password: values.password,
         callbackURL: nextParam ?? "/onboarding",
       })
       if (response.error) {
@@ -247,27 +242,25 @@ export function SignupForm() {
         router.refresh()
         return
       }
-      setPendingVerification(true)
+      setPendingVerificationEmail(values.email.trim())
     } catch {
       setError("Unable to create account right now.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
-  if (pendingVerification) {
+  if (pendingVerificationEmail) {
     return (
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-6">
         <div className="flex items-center gap-2 font-bold text-navy">
           <CheckCircle2 className="size-5 text-orange-text" aria-hidden="true" />
           <span>Check your email to verify your address</span>
         </div>
         <p className="text-sm text-muted-foreground">
-          We sent a verification link to <strong>{email}</strong>. Open the link to verify your
-          account before signing in.
+          We sent a verification link to <strong>{pendingVerificationEmail}</strong>. Open the link
+          to verify your account before signing in.
         </p>
         <Link
-          href={`/verify-email?email=${encodeURIComponent(email)}`}
+          href={`/verify-email?email=${encodeURIComponent(pendingVerificationEmail)}`}
           className="inline-flex min-h-11 items-center gap-2 rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
         >
           <span>Manage email verification</span>
@@ -278,60 +271,49 @@ export function SignupForm() {
   }
 
   return (
-    <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-      <label className="block text-xs font-bold text-ink">
-        Full name
-        <input
-          name="name"
-          type="text"
-          required
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="Your full name"
-          className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-        />
-      </label>
-
-      <label className="block text-xs font-bold text-ink">
-        Work email
-        <input
-          name="email"
-          type="email"
-          required
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          placeholder="you@company.com"
-          className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-        />
-      </label>
-
-      <PasswordInput
-        label="Password"
+    <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+      <FormTextField
+        control={form.control}
+        name="name"
+        label="Full name"
+        placeholder="Your full name"
+        className="py-2.5"
+      />
+      <FormTextField
+        control={form.control}
+        name="email"
+        type="email"
+        label="Work email"
+        placeholder="you@company.com"
+        className="py-2.5"
+      />
+      <FormTextField
+        control={form.control}
         name="password"
-        value={password}
-        onChange={setPassword}
+        type="password"
+        label="Password"
         autoComplete="new-password"
+        placeholder="At least 8 characters"
+        allowPasswordToggle
+        className="py-2.5"
       />
 
-      <label className="flex items-start gap-2.5 text-xs text-muted-foreground">
-        <input
-          type="checkbox"
-          checked={acceptedTerms}
-          onChange={(event) => setAcceptedTerms(event.target.checked)}
-          className="mt-0.5 size-4 rounded border-border"
-        />
-        <span>
-          I have read the{" "}
-          <Link href="/terms" className="font-semibold text-ink underline">
-            Terms
-          </Link>{" "}
-          and{" "}
-          <Link href="/privacy" className="font-semibold text-ink underline">
-            Privacy policy
-          </Link>
-          .
-        </span>
-      </label>
+      <FormCheckboxField
+        control={form.control}
+        name="acceptedTerms"
+        label="I have read and accept the Terms and Privacy policy."
+      />
+      <p className="-mt-2 text-xs text-muted-foreground">
+        Review{" "}
+        <Link href="/terms" className="font-semibold text-ink underline">
+          Terms
+        </Link>{" "}
+        and{" "}
+        <Link href="/privacy" className="font-semibold text-ink underline">
+          Privacy policy
+        </Link>
+        .
+      </p>
 
       {error ? (
         <p
@@ -342,14 +324,14 @@ export function SignupForm() {
         </p>
       ) : null}
 
-      <button
+      <Button
         type="submit"
-        disabled={submitting}
-        className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
+        disabled={form.formState.isSubmitting}
+        className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
       >
-        <span>{submitting ? "Creating account..." : "Create account"}</span>
+        <span>{form.formState.isSubmitting ? "Creating account..." : "Create account"}</span>
         <ArrowRight className="size-4" aria-hidden="true" />
-      </button>
+      </Button>
 
       <p className="text-center text-xs text-muted-foreground">
         Already have an account?{" "}
@@ -362,36 +344,33 @@ export function SignupForm() {
 }
 
 export function ForgotPasswordForm() {
-  const [email, setEmail] = useState("")
-  const [sent, setSent] = useState(false)
+  const [sentEmail, setSentEmail] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<z.infer<typeof forgotPasswordSchema>>({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { email: "" },
+  })
+
+  async function handleSubmit(values: z.infer<typeof forgotPasswordSchema>) {
     setError(null)
-    setSubmitting(true)
-    try {
-      const response = await authClient.requestPasswordReset({
-        email: email.trim(),
-        redirectTo: "/reset-password",
-      })
-      if (response.error) {
-        setError(response.error.message ?? "Unable to send password reset email.")
-        return
-      }
-      setSent(true)
-    } finally {
-      setSubmitting(false)
+    const response = await authClient.requestPasswordReset({
+      email: values.email.trim(),
+      redirectTo: "/reset-password",
+    })
+    if (response.error) {
+      setError(response.error.message ?? "Unable to send password reset email.")
+      return
     }
+    setSentEmail(values.email.trim())
   }
 
-  if (sent) {
+  if (sentEmail) {
     return (
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-6 text-sm">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-6 text-sm">
         <strong className="text-navy">Password reset link sent</strong>
         <p className="text-muted-foreground">
-          If an account exists for <strong>{email}</strong>, a reset link has been sent to that
+          If an account exists for <strong>{sentEmail}</strong>, a reset link has been sent to that
           address.
         </p>
         <Link
@@ -405,18 +384,15 @@ export function ForgotPasswordForm() {
   }
 
   return (
-    <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-      <label className="block text-xs font-bold text-ink">
-        Work email
-        <input
-          type="email"
-          required
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          placeholder="you@company.com"
-          className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-        />
-      </label>
+    <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+      <FormTextField
+        control={form.control}
+        name="email"
+        type="email"
+        label="Work email"
+        placeholder="you@company.com"
+        className="py-2.5"
+      />
       {error ? (
         <p
           role="alert"
@@ -425,14 +401,14 @@ export function ForgotPasswordForm() {
           {error}
         </p>
       ) : null}
-      <button
+      <Button
         type="submit"
-        disabled={submitting}
-        className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+        disabled={form.formState.isSubmitting}
+        className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
       >
-        <span>{submitting ? "Sending link..." : "Send reset link"}</span>
+        <span>{form.formState.isSubmitting ? "Sending link..." : "Send reset link"}</span>
         <ArrowRight className="size-4" aria-hidden="true" />
-      </button>
+      </Button>
       <p className="text-center text-xs text-muted-foreground">
         Remembered your password?{" "}
         <Link href="/login" className="font-bold text-navy hover:underline">
@@ -447,73 +423,68 @@ export function ResetPasswordForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const token = searchParams.get("token") ?? ""
-
-  const [password, setPassword] = useState("")
-  const [confirm, setConfirm] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  const form = useForm<z.infer<typeof resetPasswordSchema>>({
+    resolver: zodResolver(resetPasswordSchema),
+    defaultValues: { password: "", confirm: "" },
+  })
+
+  async function handleSubmit(values: z.infer<typeof resetPasswordSchema>) {
     if (!token) {
       setError("Password reset token is missing or expired.")
       return
     }
-    if (password !== confirm) {
-      setError("Passwords do not match.")
+    setError(null)
+    const response = await authClient.resetPassword({
+      newPassword: values.password,
+      token,
+    })
+    if (response.error) {
+      setError(response.error.message ?? "Unable to reset password.")
       return
     }
-    setError(null)
-    setSubmitting(true)
-
-    try {
-      const response = await authClient.resetPassword({
-        newPassword: password,
-        token,
-      })
-      if (response.error) {
-        setError(response.error.message ?? "Unable to reset password.")
-        return
-      }
-      setDone(true)
-    } finally {
-      setSubmitting(false)
-    }
+    setDone(true)
   }
 
   if (done) {
     return (
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-6 text-sm">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-6 text-sm">
         <strong className="text-navy">Password updated</strong>
         <p className="text-muted-foreground">Sign in using your new password.</p>
-        <button
+        <Button
           type="button"
           onClick={() => router.push("/login")}
-          className="inline-flex min-h-11 items-center rounded-md bg-orange px-4 py-2 text-xs font-bold text-navy-deep"
+          className="min-h-11 w-fit rounded-md px-4 py-2 text-xs font-bold text-navy-deep"
         >
           Go to sign in
-        </button>
+        </Button>
       </div>
     )
   }
 
   return (
-    <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-      <PasswordInput
-        label="New password"
+    <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col gap-4" noValidate>
+      <FormTextField
+        control={form.control}
         name="password"
-        value={password}
-        onChange={setPassword}
+        type="password"
+        label="New password"
         autoComplete="new-password"
+        placeholder="At least 8 characters"
+        allowPasswordToggle
+        className="py-2.5"
       />
-      <PasswordInput
-        label="Confirm new password"
+      <FormTextField
+        control={form.control}
         name="confirm"
-        value={confirm}
-        onChange={setConfirm}
+        type="password"
+        label="Confirm new password"
         autoComplete="new-password"
         placeholder="Repeat your password"
+        allowPasswordToggle
+        className="py-2.5"
       />
       {error ? (
         <p
@@ -523,14 +494,14 @@ export function ResetPasswordForm() {
           {error}
         </p>
       ) : null}
-      <button
+      <Button
         type="submit"
-        disabled={submitting}
-        className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-orange px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
+        disabled={form.formState.isSubmitting}
+        className="min-h-12 w-full rounded-md px-5 py-3 text-sm font-bold text-navy-deep hover:bg-orange-hover"
       >
-        <span>{submitting ? "Updating password..." : "Reset password"}</span>
+        <span>{form.formState.isSubmitting ? "Updating password..." : "Reset password"}</span>
         <ArrowRight className="size-4" aria-hidden="true" />
-      </button>
+      </Button>
     </form>
   )
 }
@@ -540,11 +511,15 @@ export function VerifyEmailView() {
   const token = searchParams.get("token")
   const initialEmail = searchParams.get("email") ?? ""
 
-  const [email, setEmail] = useState(initialEmail)
   const [status, setStatus] = useState<"idle" | "verifying" | "verified" | "resent" | "error">(
     token ? "verifying" : "idle",
   )
   const [message, setMessage] = useState<string | null>(null)
+
+  const form = useForm<z.infer<typeof resendVerificationSchema>>({
+    resolver: zodResolver(resendVerificationSchema),
+    defaultValues: { email: initialEmail },
+  })
 
   useEffect(() => {
     if (!token) {
@@ -561,13 +536,9 @@ export function VerifyEmailView() {
     })
   }, [token])
 
-  async function handleResend(event: FormEvent) {
-    event.preventDefault()
-    if (!email.trim()) {
-      return
-    }
+  async function handleResend(values: z.infer<typeof resendVerificationSchema>) {
     const res = await authClient.sendVerificationEmail({
-      email: email.trim(),
+      email: values.email.trim(),
       callbackURL: "/onboarding",
     })
     if (res.error) {
@@ -575,12 +546,12 @@ export function VerifyEmailView() {
       setMessage(res.error.message ?? "Unable to resend verification email.")
     } else {
       setStatus("resent")
-      setMessage(`Verification email requested for ${email.trim()}.`)
+      setMessage(`Verification email requested for ${values.email.trim()}.`)
     }
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       {status === "verifying" ? (
         <p className="text-sm text-muted-foreground">Verifying your email token...</p>
       ) : null}
@@ -607,25 +578,24 @@ export function VerifyEmailView() {
           <ArrowRight className="size-4" aria-hidden="true" />
         </Link>
       ) : (
-        <form onSubmit={(event) => void handleResend(event)} className="space-y-3">
-          <label className="block text-xs font-bold text-ink">
-            Resend verification email
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="you@company.com"
-              className="mt-1.5 w-full rounded-md border border-border bg-white px-3 py-2.5 text-sm font-normal"
-            />
-          </label>
-          <button
+        <form onSubmit={form.handleSubmit(handleResend)} className="flex flex-col gap-3" noValidate>
+          <FormTextField
+            control={form.control}
+            name="email"
+            type="email"
+            label="Resend verification email"
+            placeholder="you@company.com"
+            className="py-2.5"
+          />
+          <Button
             type="submit"
-            className="inline-flex min-h-11 items-center gap-2 rounded-md bg-navy px-4 py-2 text-xs font-bold text-white"
+            variant="navy"
+            disabled={form.formState.isSubmitting}
+            className="min-h-11 w-fit rounded-md px-4 text-xs font-bold"
           >
             <span>Send verification link</span>
             <ArrowRight className="size-4" aria-hidden="true" />
-          </button>
+          </Button>
         </form>
       )}
     </div>
@@ -637,55 +607,63 @@ export function OnboardingWizard() {
   const searchParams = useSearchParams()
   const nextParam = normalizeSafeNext(searchParams.get("next"))
   const [step, setStep] = useState<0 | 1 | 2>(0)
-  const [name, setName] = useState("")
-  const [country, setCountry] = useState("")
-  const [addressLine1, setAddressLine1] = useState("")
-  const [city, setCity] = useState("")
-  const [primaryEmail, setPrimaryEmail] = useState("")
-  const [defaultService, setDefaultService] = useState<
-    "Ocean freight" | "Air freight" | "Road freight"
-  >("Ocean freight")
-  const [defaultVolume, setDefaultVolume] = useState("A few shipments a month")
-  const [defaultLane, setDefaultLane] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
+
+  const form = useForm<
+    z.input<typeof onboardingFormSchema>,
+    unknown,
+    z.output<typeof onboardingFormSchema>
+  >({
+    resolver: zodResolver(onboardingFormSchema),
+    defaultValues: {
+      name: "",
+      country: "",
+      addressLine1: "",
+      city: "",
+      primaryEmail: "",
+      defaultService: "Ocean freight",
+      defaultVolume: "A few shipments a month",
+      defaultLane: "",
+    },
+  })
 
   useEffect(() => {
     void webApiFetch<MeResponseData>("/me")
       .then((me) => {
-        if (!primaryEmail) {
-          setPrimaryEmail(me.user.email)
+        if (!form.getValues("primaryEmail")) {
+          form.setValue("primaryEmail", me.user.email)
         }
       })
       .catch(() => undefined)
-  }, [primaryEmail])
+  }, [form])
 
-  async function handleFinish(event: FormEvent) {
-    event.preventDefault()
-    if (step < 2) {
-      if (step === 0 && (!name.trim() || !country.trim())) {
+  async function handleNextStep() {
+    setError(null)
+    if (step === 0) {
+      const ok = await form.trigger(["name", "country", "primaryEmail"])
+      if (!ok) {
         setError("Enter your business name and country before continuing.")
         return
       }
-      setError(null)
-      setStep((prev) => (prev + 1) as 0 | 1 | 2)
+      setStep(1)
       return
     }
+    if (step === 1) {
+      setStep(2)
+    }
+  }
 
+  async function handleFinish(values: z.output<typeof onboardingFormSchema>) {
     setError(null)
-    setSubmitting(true)
     try {
       await webApiFetch("/companies", {
         method: "POST",
         body: JSON.stringify({
-          name: name.trim(),
-          country: country.trim(),
-          addressLine1: addressLine1.trim() || null,
-          city: city.trim() || null,
-          primaryEmail: primaryEmail.trim() || null,
-          defaultService,
-          defaultVolume,
-          defaultLane: defaultLane.trim() || null,
+          ...values,
+          addressLine1: values.addressLine1 || null,
+          city: values.city || null,
+          primaryEmail: values.primaryEmail || null,
+          defaultLane: values.defaultLane || null,
         }),
       })
       router.push(nextParam ?? "/client/settings/company")
@@ -696,13 +674,13 @@ export function OnboardingWizard() {
         return
       }
       setError(err instanceof WebApiError ? err.message : "Unable to create company workspace.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
+  const previewValues = form.watch()
+
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <ol aria-label="Business setup progress" className="grid grid-cols-3 gap-2 text-xs font-bold">
         {["1. Business", "2. Shipping", "3. Review"].map((label, index) => (
           <li
@@ -717,120 +695,101 @@ export function OnboardingWizard() {
         ))}
       </ol>
 
-      <form onSubmit={(event) => void handleFinish(event)} className="space-y-4">
+      <form
+        onSubmit={
+          step < 2
+            ? (event) => {
+                event.preventDefault()
+                void handleNextStep()
+              }
+            : form.handleSubmit(handleFinish)
+        }
+        className="flex flex-col gap-4"
+        noValidate
+      >
         {step === 0 ? (
-          <div className="space-y-3">
-            <label className="block text-xs font-bold text-ink">
-              Business name
-              <input
-                required
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="Northstar Home"
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-              />
-            </label>
-            <label className="block text-xs font-bold text-ink">
-              Country
-              <input
-                required
-                value={country}
-                onChange={(event) => setCountry(event.target.value)}
-                placeholder="United Kingdom"
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-              />
-            </label>
+          <div className="flex flex-col gap-3">
+            <FormTextField
+              control={form.control}
+              name="name"
+              label="Business name"
+              placeholder="Northstar Home"
+              className="py-2.5"
+            />
+            <FormTextField
+              control={form.control}
+              name="country"
+              label="Country"
+              placeholder="United Kingdom"
+              className="py-2.5"
+            />
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-xs font-bold text-ink">
-                City
-                <input
-                  value={city}
-                  onChange={(event) => setCity(event.target.value)}
-                  placeholder="London"
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-                />
-              </label>
-              <label className="block text-xs font-bold text-ink">
-                Primary company email
-                <input
-                  type="email"
-                  value={primaryEmail}
-                  onChange={(event) => setPrimaryEmail(event.target.value)}
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-                />
-              </label>
-            </div>
-            <label className="block text-xs font-bold text-ink">
-              Business address
-              <input
-                value={addressLine1}
-                onChange={(event) => setAddressLine1(event.target.value)}
-                placeholder="Street and building"
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
+              <FormTextField
+                control={form.control}
+                name="city"
+                label="City"
+                placeholder="London"
+                className="py-2.5"
               />
-            </label>
+              <FormTextField
+                control={form.control}
+                name="primaryEmail"
+                type="email"
+                label="Primary company email"
+                className="py-2.5"
+              />
+            </div>
+            <FormTextField
+              control={form.control}
+              name="addressLine1"
+              label="Business address"
+              placeholder="Street and building"
+              className="py-2.5"
+            />
           </div>
         ) : null}
 
         {step === 1 ? (
-          <div className="space-y-3">
-            <label className="block text-xs font-bold text-ink">
-              Preferred freight service
-              <select
-                value={defaultService}
-                onChange={(event) =>
-                  setDefaultService(
-                    event.target.value as "Ocean freight" | "Air freight" | "Road freight",
-                  )
-                }
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-              >
-                <option value="Ocean freight">Ocean freight</option>
-                <option value="Air freight">Air freight</option>
-                <option value="Road freight">Road freight</option>
-              </select>
-            </label>
-            <label className="block text-xs font-bold text-ink">
-              Typical shipment cadence
-              <select
-                value={defaultVolume}
-                onChange={(event) => setDefaultVolume(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-              >
-                <option value="A few shipments a month">A few shipments a month</option>
-                <option value="Weekly shipments">Weekly shipments</option>
-                <option value="Daily shipments">Daily shipments</option>
-              </select>
-            </label>
-            <label className="block text-xs font-bold text-ink">
-              Primary shipping route
-              <input
-                value={defaultLane}
-                onChange={(event) => setDefaultLane(event.target.value)}
-                placeholder="e.g. Lagos to London"
-                className="mt-1 w-full rounded-md border border-border px-3 py-2.5 text-sm font-normal"
-              />
-            </label>
+          <div className="flex flex-col gap-3">
+            <FormSelectField
+              control={form.control}
+              name="defaultService"
+              label="Preferred freight service"
+              options={SERVICE_OPTIONS}
+            />
+            <FormSelectField
+              control={form.control}
+              name="defaultVolume"
+              label="Typical shipment cadence"
+              options={CADENCE_OPTIONS}
+            />
+            <FormTextField
+              control={form.control}
+              name="defaultLane"
+              label="Primary shipping route"
+              placeholder="e.g. Lagos to London"
+              className="py-2.5"
+            />
           </div>
         ) : null}
 
         {step === 2 ? (
-          <dl className="space-y-2 rounded-lg border border-border bg-surface p-4 text-xs">
+          <dl className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-4 text-xs">
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Company</dt>
-              <dd className="font-bold text-navy">{name}</dd>
+              <dd className="font-bold text-navy">{previewValues.name}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Country</dt>
-              <dd className="font-bold text-ink">{country}</dd>
+              <dd className="font-bold text-ink">{previewValues.country}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Preferred service</dt>
-              <dd className="font-bold text-ink">{defaultService}</dd>
+              <dd className="font-bold text-ink">{previewValues.defaultService}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Primary route</dt>
-              <dd className="font-bold text-ink">{defaultLane || "Not specified"}</dd>
+              <dd className="font-bold text-ink">{previewValues.defaultLane || "Not specified"}</dd>
             </div>
           </dl>
         ) : null}
@@ -846,31 +805,32 @@ export function OnboardingWizard() {
 
         <div className="flex items-center justify-between gap-3 pt-2">
           {step > 0 ? (
-            <button
+            <Button
               type="button"
+              variant="outline"
               onClick={() => setStep((prev) => (prev - 1) as 0 | 1 | 2)}
-              className="min-h-11 rounded-md border border-border px-4 py-2 text-xs font-bold text-ink"
+              className="min-h-11 rounded-md px-4 text-xs font-bold text-ink"
             >
               Back
-            </button>
+            </Button>
           ) : (
             <span />
           )}
 
-          <button
+          <Button
             type="submit"
-            disabled={submitting}
-            className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
+            disabled={form.formState.isSubmitting}
+            className="min-h-11 rounded-md px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
           >
             <span>
               {step < 2
                 ? "Continue"
-                : submitting
+                : form.formState.isSubmitting
                   ? "Creating workspace..."
                   : "Create company workspace"}
             </span>
             <ArrowRight className="size-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
       </form>
     </div>
@@ -951,7 +911,7 @@ export function AcceptInvitationView() {
 
   if (resultMessage) {
     return (
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-5 text-sm">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-5 text-sm">
         <p className="text-ink">{resultMessage}</p>
         <Link href="/" className="inline-block text-xs font-bold text-orange-text hover:underline">
           Return to ShipSwift
@@ -962,7 +922,7 @@ export function AcceptInvitationView() {
 
   if (!preview || preview.status !== "pending") {
     return (
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-5 text-sm">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-5 text-sm">
         <strong className="text-navy">This invitation is unavailable</strong>
         <p className="text-muted-foreground">
           {error ??
@@ -981,7 +941,7 @@ export function AcceptInvitationView() {
   const returnPath = `/accept-invitation?invite=${encodeURIComponent(inviteToken)}`
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       <div className="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
         <Users className="mt-0.5 size-5 text-orange-text" aria-hidden="true" />
         <div className="text-xs">
@@ -1003,30 +963,31 @@ export function AcceptInvitationView() {
       ) : null}
 
       {me ? (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">
             Signed in as <strong>{me.user.email}</strong>.
           </p>
           <div className="flex flex-wrap gap-3">
-            <button
+            <Button
               type="button"
               onClick={() => void handleAccept()}
-              className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
+              className="min-h-11 rounded-md px-5 py-2.5 text-xs font-bold text-navy-deep hover:bg-orange-hover"
             >
               <span>Accept invitation</span>
               <ArrowRight className="size-4" aria-hidden="true" />
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
               onClick={() => void handleDecline()}
-              className="inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2.5 text-xs font-bold text-ink"
+              className="min-h-11 rounded-md px-4 py-2.5 text-xs font-bold text-ink"
             >
               Decline
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">
             Sign in or verify your email with <strong>{preview.email}</strong> to accept this
             company invitation.
