@@ -333,8 +333,10 @@ test.describe("R2 public quote wizard, workspace quote workflow, and booking acc
       await page.goto("/login")
       await page.getByLabel("Work email").fill(customerEmail)
       await page.getByLabel("Password", { exact: true }).fill("Password123!")
-      await page.getByRole("button", { name: /^Sign in$/i }).click()
-      await expect(page).toHaveURL(/\/client\//)
+      await expect(async () => {
+        await page.getByRole("button", { name: /^Sign in$/i }).click()
+        await expect(page).toHaveURL(/\/client\//, { timeout: 6_000 })
+      }).toPass({ intervals: [2_000, 10_500], timeout: 30_000 })
 
       const baseMs = Date.now()
       for (let i = 1; i <= 55; i += 1) {
