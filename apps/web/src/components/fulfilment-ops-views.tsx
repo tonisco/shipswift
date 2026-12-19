@@ -1,5 +1,6 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,18 +14,28 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useRef, useState } from "react"
+import { useRef, useState } from "react"
+import { useForm } from "react-hook-form"
+import { z } from "zod"
 
-import { isShipmentDispatchReady, PICKUP_WINDOWS } from "@/contracts/fulfilment"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import { FormSelectField, FormTextareaField, FormTextField } from "@/components/ui/form-field"
+import {
+  createPickupSchema,
+  DELIVERY_CONDITIONS,
+  isShipmentDispatchReady,
+  PICKUP_STATUSES,
+  PICKUP_WINDOWS,
+} from "@/contracts/fulfilment"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type {
   AddressView,
-  DeliveryCondition,
   DeliveryView,
   ExceptionItemView,
   ExceptionStatus,
   NotificationView,
-  PickupStatus,
   PickupView,
   ShipmentView,
 } from "@/server/modules/fulfilment/domain/fulfilment"
@@ -56,47 +67,53 @@ export function PickupsDirectoryView({
   const router = useRouter()
   const base = `/${portal}`
   const [pickups, setPickups] = useState(initialPickups)
-  const [shipmentId, setShipmentId] = useState(shipments[0]?.id ?? "")
-  const [scheduledDate, setScheduledDate] = useState(defaultScheduledDate)
-  const [windowLabel, setWindowLabel] = useState<string>(PICKUP_WINDOWS[0])
-  const [timezone, setTimezone] = useState("UTC")
-  const [addressId, setAddressId] = useState(addresses[0]?.id ?? "")
-  const [contactName, setContactName] = useState(addresses[0]?.contactName ?? "Site Manager")
-  const [contactPhone, setContactPhone] = useState(addresses[0]?.phone ?? "")
-  const [instructions, setInstructions] = useState("")
-  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleCreatePickup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    setValue,
+    formState: { isSubmitting },
+  } = useForm<z.input<typeof createPickupSchema>, unknown, z.output<typeof createPickupSchema>>({
+    resolver: zodResolver(createPickupSchema),
+    defaultValues: {
+      shipmentId: shipments[0]?.id ?? "",
+      scheduledDate: defaultScheduledDate,
+      windowLabel: PICKUP_WINDOWS[0],
+      timezone: "UTC",
+      addressId: addresses[0]?.id || undefined,
+      contactName: addresses[0]?.contactName ?? "Site Manager",
+      contactPhone: addresses[0]?.phone ?? "",
+      instructions: "",
+    },
+  })
+
+  async function onCreatePickup(values: z.output<typeof createPickupSchema>) {
     setError(null)
-    setSubmitting(true)
     try {
       const created = await webApiFetch<PickupView>("/pickups", {
         method: "POST",
         body: JSON.stringify({
-          shipmentId,
-          scheduledDate,
-          windowLabel,
-          timezone: timezone.trim() || "UTC",
-          ...(addressId ? { addressId } : {}),
-          contactName: contactName.trim(),
-          contactPhone: contactPhone.trim() || null,
-          instructions: instructions.trim() || null,
+          shipmentId: values.shipmentId,
+          scheduledDate: values.scheduledDate,
+          windowLabel: values.windowLabel,
+          timezone: values.timezone.trim() || "UTC",
+          ...(values.addressId ? { addressId: values.addressId } : {}),
+          contactName: values.contactName.trim(),
+          contactPhone: values.contactPhone?.trim() || null,
+          instructions: values.instructions?.trim() || null,
         }),
       })
       setPickups((prev) => [created, ...prev])
-      setInstructions("")
+      setValue("instructions", "")
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to schedule pickup.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {error ? (
         <div
           role="alert"
@@ -107,17 +124,19 @@ export function PickupsDirectoryView({
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[1.25fr_0.9fr]">
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {pickups.length === 0 ? (
-            <div className="rounded-xl border border-border bg-white p-8 text-center">
-              <Truck className="mx-auto size-8 text-muted-foreground" aria-hidden="true" />
-              <h2 className="mt-3 text-base font-bold text-navy">No pickups scheduled</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Request or schedule a collection window for an active shipment.
-              </p>
-            </div>
+            <Card>
+              <CardContent className="p-8 text-center">
+                <Truck className="mx-auto size-8 text-muted-foreground" aria-hidden="true" />
+                <h2 className="mt-3 text-base font-bold text-navy">No pickups scheduled</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Request or schedule a collection window for an active shipment.
+                </p>
+              </CardContent>
+            </Card>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-white">
+            <Card className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-surface text-muted-foreground">
@@ -158,148 +177,137 @@ export function PickupsDirectoryView({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </Card>
           )}
         </div>
 
-        <form
-          onSubmit={handleCreatePickup}
-          className="h-fit space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <h2 className="text-base font-bold text-navy">Schedule pickup</h2>
-          {shipments.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              Confirm a booking first to create an active shipment before requesting a pickup.
-            </p>
-          ) : (
-            <>
-              <div className="space-y-1">
-                <label htmlFor="pu-shipment" className="text-xs font-bold text-navy">
-                  Shipment
-                </label>
-                <select
-                  id="pu-shipment"
-                  value={shipmentId}
-                  onChange={(e) => setShipmentId(e.target.value)}
-                  className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-                >
-                  {shipments.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.reference} ({s.origin} → {s.destination})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor="pu-date" className="text-xs font-bold text-navy">
-                    Collection date
-                  </label>
-                  <input
-                    id="pu-date"
-                    type="date"
-                    value={scheduledDate}
-                    onChange={(e) => setScheduledDate(e.target.value)}
-                    required
-                    className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+        <Card className="h-fit">
+          <CardContent className="p-6">
+            <form onSubmit={handleSubmit(onCreatePickup)} className="flex flex-col gap-4">
+              <h2 className="text-base font-bold text-navy">Schedule pickup</h2>
+              {shipments.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Confirm a booking first to create an active shipment before requesting a pickup.
+                </p>
+              ) : (
+                <>
+                  <FormSelectField
+                    id="pu-shipment"
+                    control={control}
+                    name="shipmentId"
+                    label="Shipment"
+                    labelClassName="text-xs font-bold text-navy"
+                    className="min-h-10"
+                    options={shipments.map((s) => ({
+                      value: s.id,
+                      label: `${s.reference} (${s.origin} → ${s.destination})`,
+                    }))}
                   />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="pu-window" className="text-xs font-bold text-navy">
-                    Loading window
-                  </label>
-                  <select
-                    id="pu-window"
-                    value={windowLabel}
-                    onChange={(e) => setWindowLabel(e.target.value)}
-                    className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-                  >
-                    {PICKUP_WINDOWS.map((win) => (
-                      <option key={win} value={win}>
-                        {win}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor="pu-tz" className="text-xs font-bold text-navy">
-                    Time zone
-                  </label>
-                  <input
-                    id="pu-tz"
-                    type="text"
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <FormTextField
+                      id="pu-date"
+                      control={control}
+                      name="scheduledDate"
+                      type="date"
+                      label="Collection date"
+                      required
+                      labelClassName="text-xs font-bold text-navy"
+                      className="min-h-10"
+                    />
+                    <FormSelectField
+                      id="pu-window"
+                      control={control}
+                      name="windowLabel"
+                      label="Loading window"
+                      labelClassName="text-xs font-bold text-navy"
+                      className="min-h-10"
+                      options={PICKUP_WINDOWS.map((win) => ({ value: win, label: win }))}
+                    />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <FormTextField
+                      id="pu-tz"
+                      control={control}
+                      name="timezone"
+                      label="Time zone"
+                      labelClassName="text-xs font-bold text-navy"
+                      className="min-h-10"
+                    />
+                    <FormTextField
+                      id="pu-contact"
+                      control={control}
+                      name="contactName"
+                      label="Site contact"
+                      required
+                      labelClassName="text-xs font-bold text-navy"
+                      className="min-h-10"
+                    />
+                  </div>
+                  {addresses.length > 0 ? (
+                    <FormSelectField
+                      id="pu-address"
+                      control={control}
+                      name="addressId"
+                      label="Saved collection address"
+                      labelClassName="text-xs font-bold text-navy"
+                      className="min-h-10"
+                      options={[
+                        { value: "", label: "Use shipment collection snapshot" },
+                        ...addresses.map((a) => ({
+                          value: a.id,
+                          label: `${a.label} (${a.city})`,
+                        })),
+                      ]}
+                    />
+                  ) : null}
+                  <FormTextField
+                    control={control}
+                    name="contactPhone"
+                    type="tel"
+                    label="Contact phone"
+                    srOnlyLabel
+                    aria-label="Contact phone"
+                    placeholder="Contact phone"
+                    className="min-h-10"
                   />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="pu-contact" className="text-xs font-bold text-navy">
-                    Site contact
-                  </label>
-                  <input
-                    id="pu-contact"
-                    type="text"
-                    value={contactName}
-                    onChange={(e) => setContactName(e.target.value)}
-                    required
-                    className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
+                  <FormTextareaField
+                    control={control}
+                    name="instructions"
+                    rows={2}
+                    label="Loading instructions"
+                    srOnlyLabel
+                    aria-label="Loading instructions"
+                    placeholder="Dock hours, pallet height, or gate instructions"
                   />
-                </div>
-              </div>
-              {addresses.length > 0 ? (
-                <div className="space-y-1">
-                  <label htmlFor="pu-address" className="text-xs font-bold text-navy">
-                    Saved collection address
-                  </label>
-                  <select
-                    id="pu-address"
-                    value={addressId}
-                    onChange={(e) => setAddressId(e.target.value)}
-                    className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-                  >
-                    <option value="">Use shipment collection snapshot</option>
-                    {addresses.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label} ({a.city})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
-              <input
-                type="tel"
-                aria-label="Contact phone"
-                placeholder="Contact phone"
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-              />
-              <textarea
-                rows={2}
-                aria-label="Loading instructions"
-                placeholder="Dock hours, pallet height, or gate instructions"
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                className="w-full rounded-md border border-border p-3 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-10 items-center gap-2 rounded-md bg-orange px-4 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-              >
-                <span>{submitting ? "Saving..." : "Request pickup window"}</span>
-                <ArrowRight className="size-3.5" aria-hidden="true" />
-              </button>
-            </>
-          )}
-        </form>
+                  <div>
+                    <Button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="min-h-10 gap-2 px-4 text-xs font-bold text-navy-deep"
+                    >
+                      <span>{isSubmitting ? "Saving..." : "Request pickup window"}</span>
+                      <ArrowRight className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </>
+              )}
+            </form>
+          </CardContent>
+        </Card>
       </div>
     </div>
   )
 }
+
+const pickupDetailFormSchema = z.object({
+  scheduledDate: z.string().trim().min(8, "Select a pickup date."),
+  windowLabel: z.string().trim().min(3, "Select a loading window.").max(60),
+  timezone: z.string().trim().min(2, "Enter a time zone.").max(80),
+  contactName: z.string().trim().min(2, "Enter site contact name.").max(120),
+  contactPhone: z.string().max(40).optional(),
+  instructions: z.string().max(1000).optional(),
+  status: z.enum(PICKUP_STATUSES),
+})
 
 export function PickupDetailView({
   portal,
@@ -313,37 +321,46 @@ export function PickupDetailView({
   const router = useRouter()
   const base = `/${portal}`
   const [pickup, setPickup] = useState(initialPickup)
-  const [status, setStatus] = useState<PickupStatus>(pickup.status)
-  const [scheduledDate, setScheduledDate] = useState(
-    new Date(pickup.scheduledDate).toISOString().slice(0, 10),
-  )
-  const [windowLabel, setWindowLabel] = useState(pickup.windowLabel)
-  const [timezone, setTimezone] = useState(pickup.timezone)
-  const [contactName, setContactName] = useState(pickup.contactName)
-  const [contactPhone, setContactPhone] = useState(pickup.contactPhone ?? "")
-  const [instructions, setInstructions] = useState(pickup.instructions ?? "")
-  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  async function handleUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof pickupDetailFormSchema>,
+    unknown,
+    z.output<typeof pickupDetailFormSchema>
+  >({
+    resolver: zodResolver(pickupDetailFormSchema),
+    defaultValues: {
+      scheduledDate: new Date(initialPickup.scheduledDate).toISOString().slice(0, 10),
+      windowLabel: initialPickup.windowLabel,
+      timezone: initialPickup.timezone,
+      contactName: initialPickup.contactName,
+      contactPhone: initialPickup.contactPhone ?? "",
+      instructions: initialPickup.instructions ?? "",
+      status: initialPickup.status,
+    },
+  })
+
+  async function onUpdate(values: z.output<typeof pickupDetailFormSchema>) {
     setError(null)
     setMessage(null)
-    setSubmitting(true)
     try {
       const updated = await webApiFetch<PickupView>(`/pickups/${pickup.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          ...(scheduledDate
-            ? { scheduledDate: new Date(`${scheduledDate}T00:00:00Z`).toISOString() }
+          ...(values.scheduledDate
+            ? { scheduledDate: new Date(`${values.scheduledDate}T00:00:00Z`).toISOString() }
             : {}),
-          windowLabel,
-          timezone: timezone.trim(),
-          contactName: contactName.trim(),
-          contactPhone: contactPhone.trim() || null,
-          instructions: instructions.trim() || null,
-          ...(canUpdateStatus ? { status } : {}),
+          windowLabel: values.windowLabel,
+          timezone: values.timezone.trim(),
+          contactName: values.contactName.trim(),
+          contactPhone: values.contactPhone?.trim() || null,
+          instructions: values.instructions?.trim() || null,
+          ...(canUpdateStatus ? { status: values.status } : {}),
         }),
       })
       setPickup(updated)
@@ -351,33 +368,33 @@ export function PickupDetailView({
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to update pickup.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-white p-6">
-        <div>
-          <span className="text-xs font-bold text-orange-text uppercase">{pickup.reference}</span>
-          <h2 className="mt-1 text-2xl font-bold text-navy">
-            Shipment {pickup.shipmentReference} · {pickup.status}
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {formatDateTime(pickup.scheduledDate)} · {pickup.windowLabel} ({pickup.timezone})
-            {pickup.latestCargoInvoiceReference
-              ? ` · Cargo invoice ${pickup.latestCargoInvoiceReference} (${(pickup.latestCargoInvoiceStatus ?? "").replaceAll("_", " ")})`
-              : ""}
-          </p>
-        </div>
-        <Link
-          href={`${base}/shipments/${pickup.shipmentId}`}
-          className="inline-flex min-h-10 items-center rounded-md border border-border px-4 text-xs font-bold text-navy hover:bg-slate-50"
-        >
-          Open shipment
-        </Link>
-      </div>
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
+          <div>
+            <span className="text-xs font-bold text-orange-text uppercase">{pickup.reference}</span>
+            <h2 className="mt-1 text-2xl font-bold text-navy">
+              Shipment {pickup.shipmentReference} · {pickup.status}
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {formatDateTime(pickup.scheduledDate)} · {pickup.windowLabel} ({pickup.timezone})
+              {pickup.latestCargoInvoiceReference
+                ? ` · Cargo invoice ${pickup.latestCargoInvoiceReference} (${(pickup.latestCargoInvoiceStatus ?? "").replaceAll("_", " ")})`
+                : ""}
+            </p>
+          </div>
+          <Link
+            href={`${base}/shipments/${pickup.shipmentId}`}
+            className="inline-flex min-h-10 items-center rounded-md border border-border px-4 text-xs font-bold text-navy hover:bg-slate-50"
+          >
+            Open shipment
+          </Link>
+        </CardContent>
+      </Card>
 
       {error ? (
         <div
@@ -393,122 +410,108 @@ export function PickupDetailView({
         </div>
       ) : null}
 
-      <form
-        onSubmit={handleUpdate}
-        className="space-y-4 rounded-xl border border-border bg-white p-6"
-      >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor="pud-date" className="text-xs font-bold text-navy">
-              Collection date
-            </label>
-            <input
-              id="pud-date"
-              type="date"
-              value={scheduledDate}
-              onChange={(e) => setScheduledDate(e.target.value)}
-              required
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="pud-tz" className="text-xs font-bold text-navy">
-              Time zone
-            </label>
-            <input
-              id="pud-tz"
-              type="text"
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              required
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="pud-contact-name" className="text-xs font-bold text-navy">
-              Site contact name
-            </label>
-            <input
-              id="pud-contact-name"
-              type="text"
-              value={contactName}
-              onChange={(e) => setContactName(e.target.value)}
-              required
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="pud-contact-phone" className="text-xs font-bold text-navy">
-              Site contact phone
-            </label>
-            <input
-              id="pud-contact-phone"
-              type="tel"
-              value={contactPhone}
-              onChange={(e) => setContactPhone(e.target.value)}
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="pud-window" className="text-xs font-bold text-navy">
-              Loading window
-            </label>
-            <select
-              id="pud-window"
-              value={windowLabel}
-              onChange={(e) => setWindowLabel(e.target.value)}
-              className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-            >
-              {PICKUP_WINDOWS.map((w) => (
-                <option key={w} value={w}>
-                  {w}
-                </option>
-              ))}
-            </select>
-          </div>
-          {canUpdateStatus ? (
-            <div className="space-y-1">
-              <label htmlFor="pud-status" className="text-xs font-bold text-navy">
-                Pickup execution status
-              </label>
-              <select
-                id="pud-status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value as PickupStatus)}
-                className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-              >
-                <option value="requested">Requested</option>
-                <option value="scheduled">Scheduled</option>
-                <option value="collected">Collected</option>
-                <option value="missed">Missed (opens exception)</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
+      <Card>
+        <CardContent className="p-6">
+          <form onSubmit={handleSubmit(onUpdate)} className="flex flex-col gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormTextField
+                id="pud-date"
+                control={control}
+                name="scheduledDate"
+                type="date"
+                label="Collection date"
+                required
+                labelClassName="text-xs font-bold text-navy"
+                className="min-h-10"
+              />
+              <FormTextField
+                id="pud-tz"
+                control={control}
+                name="timezone"
+                label="Time zone"
+                required
+                labelClassName="text-xs font-bold text-navy"
+                className="min-h-10"
+              />
+              <FormTextField
+                id="pud-contact-name"
+                control={control}
+                name="contactName"
+                label="Site contact name"
+                required
+                labelClassName="text-xs font-bold text-navy"
+                className="min-h-10"
+              />
+              <FormTextField
+                id="pud-contact-phone"
+                control={control}
+                name="contactPhone"
+                type="tel"
+                label="Site contact phone"
+                labelClassName="text-xs font-bold text-navy"
+                className="min-h-10"
+              />
+              <FormSelectField
+                id="pud-window"
+                control={control}
+                name="windowLabel"
+                label="Loading window"
+                labelClassName="text-xs font-bold text-navy"
+                className="min-h-10"
+                options={PICKUP_WINDOWS.map((w) => ({ value: w, label: w }))}
+              />
+              {canUpdateStatus ? (
+                <FormSelectField
+                  id="pud-status"
+                  control={control}
+                  name="status"
+                  label="Pickup execution status"
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                  options={[
+                    { value: "requested", label: "Requested" },
+                    { value: "scheduled", label: "Scheduled" },
+                    { value: "collected", label: "Collected" },
+                    { value: "missed", label: "Missed (opens exception)" },
+                    { value: "cancelled", label: "Cancelled" },
+                  ]}
+                />
+              ) : null}
             </div>
-          ) : null}
-        </div>
-        <div className="space-y-1">
-          <label htmlFor="pud-notes" className="text-xs font-bold text-navy">
-            Collection instructions
-          </label>
-          <textarea
-            id="pud-notes"
-            rows={3}
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-            className="w-full rounded-md border border-border p-3 text-sm"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={submitting}
-          className="inline-flex min-h-10 items-center rounded-md bg-orange px-4 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-        >
-          Save pickup changes
-        </button>
-      </form>
+            <FormTextareaField
+              id="pud-notes"
+              control={control}
+              name="instructions"
+              rows={3}
+              label="Collection instructions"
+              labelClassName="text-xs font-bold text-navy"
+            />
+            <div>
+              <Button
+                type="submit"
+                disabled={isSubmitting}
+                className="min-h-10 px-4 text-xs font-bold text-navy-deep"
+              >
+                Save pickup changes
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   )
 }
+
+const deliveryFormSchema = z.object({
+  receivedByName: z.string().trim().min(2, "Enter the receiver name.").max(120),
+  deliveredAt: z.string().trim().min(8, "Enter the delivery timestamp."),
+  timezone: z.string().trim().min(2, "Enter the time zone.").max(80),
+  condition: z.enum(DELIVERY_CONDITIONS),
+  expectedPackages: z.number().int().min(1).max(100000).optional(),
+  observedPackages: z.number().int().min(0).max(100000),
+  evidenceReference: z.string().max(300).optional(),
+  evidenceNotes: z.string().max(1000).optional(),
+})
 
 export function ShipmentDeliveryView({
   portal,
@@ -543,26 +546,31 @@ export function ShipmentDeliveryView({
   const acceptedExpectedPackages =
     acceptedIntake?.intakeInspection?.observedCartons ?? acceptedIntake?.declaredCartonCount ?? null
   const [delivery, setDelivery] = useState(initialDelivery)
-  const [receivedByName, setReceivedByName] = useState("")
-  const [deliveredAt, setDeliveredAt] = useState(defaultDeliveredAt)
-  const [timezone, setTimezone] = useState("UTC")
-  const [condition, setCondition] = useState<DeliveryCondition>("received_in_good_condition")
-  const [expectedPackages, setExpectedPackages] = useState(
-    acceptedExpectedPackages !== null ? String(acceptedExpectedPackages) : "",
-  )
-  const [observedPackages, setObservedPackages] = useState("")
-  const [evidenceNotes, setEvidenceNotes] = useState("")
-  const [evidenceReference, setEvidenceReference] = useState("")
-  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const keyRef = useRef<string | null>(null)
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<z.input<typeof deliveryFormSchema>, unknown, z.output<typeof deliveryFormSchema>>({
+    resolver: zodResolver(deliveryFormSchema),
+    defaultValues: {
+      receivedByName: "",
+      deliveredAt: defaultDeliveredAt,
+      timezone: "UTC",
+      condition: "received_in_good_condition",
+      expectedPackages: acceptedExpectedPackages ?? undefined,
+      observedPackages: undefined,
+      evidenceReference: "",
+      evidenceNotes: "",
+    },
+  })
+
+  async function onSubmit(values: z.output<typeof deliveryFormSchema>) {
     setError(null)
     setMessage(null)
-    setSubmitting(true)
     if (!keyRef.current) {
       keyRef.current = generateKey("delivery")
     }
@@ -573,18 +581,18 @@ export function ShipmentDeliveryView({
           method: "POST",
           headers: { "Idempotency-Key": keyRef.current },
           body: JSON.stringify({
-            receivedByName: receivedByName.trim(),
-            deliveredAt: new Date(deliveredAt).toISOString(),
-            timezone: timezone.trim() || "UTC",
-            condition,
+            receivedByName: values.receivedByName.trim(),
+            deliveredAt: new Date(values.deliveredAt).toISOString(),
+            timezone: values.timezone.trim() || "UTC",
+            condition: values.condition,
             ...(acceptedExpectedPackages !== null
               ? {}
-              : expectedPackages.trim()
-                ? { expectedPackages: Number(expectedPackages) }
+              : values.expectedPackages !== undefined
+                ? { expectedPackages: values.expectedPackages }
                 : {}),
-            observedPackages: Number(observedPackages),
-            evidenceNotes: evidenceNotes.trim() || null,
-            evidenceReference: evidenceReference.trim() || null,
+            observedPackages: values.observedPackages,
+            evidenceNotes: values.evidenceNotes?.trim() || null,
+            evidenceReference: values.evidenceReference?.trim() || null,
           }),
         },
       )
@@ -597,30 +605,32 @@ export function ShipmentDeliveryView({
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to record delivery.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-white p-6">
-        <div>
-          <span className="text-xs font-bold text-orange-text uppercase">{shipment.reference}</span>
-          <h2 className="mt-1 text-2xl font-bold text-navy">
-            {shipment.origin} → {shipment.destination}
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Shipment status: <strong>{shipment.status.replaceAll("_", " ")}</strong>
-          </p>
-        </div>
-        <Link
-          href={`${base}/shipments/${shipment.id}`}
-          className="inline-flex min-h-10 items-center rounded-md border border-border px-4 text-xs font-bold text-navy hover:bg-slate-50"
-        >
-          Back to shipment
-        </Link>
-      </div>
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
+          <div>
+            <span className="text-xs font-bold text-orange-text uppercase">
+              {shipment.reference}
+            </span>
+            <h2 className="mt-1 text-2xl font-bold text-navy">
+              {shipment.origin} → {shipment.destination}
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Shipment status: <strong>{shipment.status.replaceAll("_", " ")}</strong>
+            </p>
+          </div>
+          <Link
+            href={`${base}/shipments/${shipment.id}`}
+            className="inline-flex min-h-10 items-center rounded-md border border-border px-4 text-xs font-bold text-navy hover:bg-slate-50"
+          >
+            Back to shipment
+          </Link>
+        </CardContent>
+      </Card>
 
       {error ? (
         <div
@@ -650,192 +660,309 @@ export function ShipmentDeliveryView({
       ) : null}
 
       {delivery ? (
-        <div className="rounded-xl border border-border bg-white p-6">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-bold text-navy">Recorded destination handoff</h3>
-            <span
-              className={`rounded-full border px-2.5 py-0.5 text-xs font-bold capitalize ${
-                delivery.outcome === "delivered"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-                  : "border-red-200 bg-red-50 text-red-900"
-              }`}
-            >
-              {delivery.outcome.replaceAll("_", " ")}
-            </span>
-          </div>
-          <dl className="mt-4 grid gap-4 text-xs sm:grid-cols-2">
-            <div>
-              <dt className="text-muted-foreground">Received by</dt>
-              <dd className="mt-1 font-bold text-navy">{delivery.receivedByName}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Delivered timestamp</dt>
-              <dd className="mt-1 font-bold text-navy">
-                {formatDateTime(delivery.deliveredAt)} ({delivery.timezone})
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Package count</dt>
-              <dd className="mt-1 font-bold text-navy">
-                {delivery.observedPackages} observed of {delivery.expectedPackages} expected
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Condition</dt>
-              <dd className="mt-1 font-bold text-navy capitalize">
-                {delivery.condition.replaceAll("_", " ")}
-              </dd>
-            </div>
-          </dl>
-          {delivery.evidenceNotes ? (
-            <p className="mt-4 rounded-lg border border-border bg-surface p-3 text-xs text-navy">
-              <strong>Evidence notes:</strong> {delivery.evidenceNotes}
-            </p>
-          ) : null}
-        </div>
-      ) : canRecordDelivery ? (
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <h3 className="text-base font-bold text-navy">Record destination handoff</h3>
-          <p className="text-xs text-muted-foreground">
-            Shortages or damage record a Delivery exception and withhold Delivered status.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="space-y-1">
-              <label htmlFor="del-name" className="text-xs font-bold text-navy">
-                Received by
-              </label>
-              <input
-                id="del-name"
-                type="text"
-                value={receivedByName}
-                onChange={(e) => setReceivedByName(e.target.value)}
-                required
-                className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="del-at" className="text-xs font-bold text-navy">
-                Delivered at
-              </label>
-              <input
-                id="del-at"
-                type="datetime-local"
-                value={deliveredAt}
-                onChange={(e) => setDeliveredAt(e.target.value)}
-                required
-                className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="del-tz" className="text-xs font-bold text-navy">
-                Time zone
-              </label>
-              <input
-                id="del-tz"
-                type="text"
-                value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
-                required
-                className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="space-y-1">
-              <label htmlFor="del-cond" className="text-xs font-bold text-navy">
-                Cargo condition
-              </label>
-              <select
-                id="del-cond"
-                value={condition}
-                onChange={(e) => setCondition(e.target.value as DeliveryCondition)}
-                className="min-h-10 w-full rounded-md border border-border bg-white px-3 text-sm"
-              >
-                <option value="received_in_good_condition">Received in good condition</option>
-                <option value="packaging_issue_noted">Packaging issue noted</option>
-                <option value="damage_reported">Damage reported</option>
-                <option value="shortage_reported">Shortage reported</option>
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="del-expected" className="text-xs font-bold text-navy">
-                Expected packages
-              </label>
-              <input
-                id="del-expected"
-                type="number"
-                min={1}
-                value={expectedPackages}
-                onChange={(e) => {
-                  if (acceptedExpectedPackages === null) {
-                    setExpectedPackages(e.target.value)
-                  }
-                }}
-                readOnly={acceptedExpectedPackages !== null}
-                required
-                placeholder="From origin intake"
-                className={`min-h-10 w-full rounded-md border border-border px-3 text-sm ${
-                  acceptedExpectedPackages !== null ? "bg-slate-100 text-muted-foreground" : ""
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-navy">Recorded destination handoff</h3>
+              <Badge
+                variant="outline"
+                className={`text-xs font-bold capitalize ${
+                  delivery.outcome === "delivered"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-red-200 bg-red-50 text-red-900"
                 }`}
-              />
-              {acceptedExpectedPackages !== null ? (
-                <p className="text-[11px] text-muted-foreground">
-                  Locked to accepted origin intake ({acceptedExpectedPackages} cartons).
-                </p>
-              ) : null}
+              >
+                {delivery.outcome.replaceAll("_", " ")}
+              </Badge>
             </div>
-            <div className="space-y-1">
-              <label htmlFor="del-observed" className="text-xs font-bold text-navy">
-                Observed packages
-              </label>
-              <input
-                id="del-observed"
-                type="number"
-                min={0}
-                value={observedPackages}
-                onChange={(e) => setObservedPackages(e.target.value)}
-                required
-                placeholder="Enter observed count"
-                className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-              />
-            </div>
-          </div>
+            <dl className="mt-4 grid gap-4 text-xs sm:grid-cols-2">
+              <div>
+                <dt className="text-muted-foreground">Received by</dt>
+                <dd className="mt-1 font-bold text-navy">{delivery.receivedByName}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Delivered timestamp</dt>
+                <dd className="mt-1 font-bold text-navy">
+                  {formatDateTime(delivery.deliveredAt)} ({delivery.timezone})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Package count</dt>
+                <dd className="mt-1 font-bold text-navy">
+                  {delivery.observedPackages} observed of {delivery.expectedPackages} expected
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Condition</dt>
+                <dd className="mt-1 font-bold text-navy capitalize">
+                  {delivery.condition.replaceAll("_", " ")}
+                </dd>
+              </div>
+            </dl>
+            {delivery.evidenceNotes ? (
+              <p className="mt-4 rounded-lg border border-border bg-surface p-3 text-xs text-navy">
+                <strong>Evidence notes:</strong> {delivery.evidenceNotes}
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : canRecordDelivery ? (
+        <Card>
+          <CardContent className="p-6">
+            <form
+              onSubmit={(event) => void handleSubmit(onSubmit)(event)}
+              className="flex flex-col gap-4"
+            >
+              <h3 className="text-base font-bold text-navy">Record destination handoff</h3>
+              <p className="text-xs text-muted-foreground">
+                Shortages or damage record a Delivery exception and withhold Delivered status.
+              </p>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <FormTextField
+                  id="del-name"
+                  control={control}
+                  name="receivedByName"
+                  label="Received by"
+                  required
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                />
+                <FormTextField
+                  id="del-at"
+                  control={control}
+                  name="deliveredAt"
+                  type="datetime-local"
+                  label="Delivered at"
+                  required
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                />
+                <FormTextField
+                  id="del-tz"
+                  control={control}
+                  name="timezone"
+                  label="Time zone"
+                  required
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                />
+              </div>
 
-          <input
-            type="text"
-            aria-label="Evidence reference"
-            placeholder="POD / receipt reference (optional)"
-            value={evidenceReference}
-            onChange={(e) => setEvidenceReference(e.target.value)}
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <textarea
-            rows={2}
-            aria-label="Handoff notes"
-            placeholder="Receiver acknowledgment, condition notes, or discrepancy details"
-            value={evidenceNotes}
-            onChange={(e) => setEvidenceNotes(e.target.value)}
-            className="w-full rounded-md border border-border p-3 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex min-h-11 items-center gap-2 rounded-md bg-orange px-5 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-          >
-            <span>{submitting ? "Recording handoff..." : "Record delivery handoff"}</span>
-            <ArrowRight className="size-4" aria-hidden="true" />
-          </button>
-        </form>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <FormSelectField
+                  id="del-cond"
+                  control={control}
+                  name="condition"
+                  label="Cargo condition"
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                  options={[
+                    { value: "received_in_good_condition", label: "Received in good condition" },
+                    { value: "packaging_issue_noted", label: "Packaging issue noted" },
+                    { value: "damage_reported", label: "Damage reported" },
+                    { value: "shortage_reported", label: "Shortage reported" },
+                  ]}
+                />
+                <FormTextField
+                  id="del-expected"
+                  control={control}
+                  name="expectedPackages"
+                  type="number"
+                  min={1}
+                  label="Expected packages"
+                  readOnly={acceptedExpectedPackages !== null}
+                  required
+                  placeholder="From origin intake"
+                  labelClassName="text-xs font-bold text-navy"
+                  className={
+                    acceptedExpectedPackages !== null
+                      ? "min-h-10 bg-slate-100 text-muted-foreground"
+                      : "min-h-10"
+                  }
+                  description={
+                    acceptedExpectedPackages !== null
+                      ? `Locked to accepted origin intake (${acceptedExpectedPackages} cartons).`
+                      : undefined
+                  }
+                />
+                <FormTextField
+                  id="del-observed"
+                  control={control}
+                  name="observedPackages"
+                  type="number"
+                  min={0}
+                  label="Observed packages"
+                  required
+                  placeholder="Enter observed count"
+                  labelClassName="text-xs font-bold text-navy"
+                  className="min-h-10"
+                />
+              </div>
+
+              <FormTextField
+                control={control}
+                name="evidenceReference"
+                label="Evidence reference"
+                srOnlyLabel
+                aria-label="Evidence reference"
+                placeholder="POD / receipt reference (optional)"
+                className="min-h-10"
+              />
+              <FormTextareaField
+                control={control}
+                name="evidenceNotes"
+                rows={2}
+                label="Handoff notes"
+                srOnlyLabel
+                aria-label="Handoff notes"
+                placeholder="Receiver acknowledgment, condition notes, or discrepancy details"
+              />
+              <div>
+                <Button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="min-h-11 gap-2 px-5 text-xs font-bold text-navy-deep"
+                >
+                  <span>{isSubmitting ? "Recording handoff..." : "Record delivery handoff"}</span>
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       ) : (
-        <div className="rounded-xl border border-border bg-white p-8 text-center text-xs text-muted-foreground">
-          Delivery handoff evidence has not been recorded yet.
-        </div>
+        <Card>
+          <CardContent className="p-8 text-center text-xs text-muted-foreground">
+            Delivery handoff evidence has not been recorded yet.
+          </CardContent>
+        </Card>
       )}
     </div>
+  )
+}
+
+const addressFormSchema = z.object({
+  label: z.string().trim().min(1, "Enter a location label.").max(120),
+  companyName: z.string().trim().min(1, "Enter company name.").max(150),
+  contactName: z.string().trim().min(1, "Enter site contact name.").max(120),
+  streetLine1: z.string().trim().min(2, "Enter street address.").max(200),
+  city: z.string().trim().min(1, "Enter city.").max(100),
+  country: z.string().trim().min(2, "Enter country.").max(100),
+  phone: z.string().max(40).optional(),
+})
+
+function AddressEditForm({
+  addr,
+  onSave,
+  onCancel,
+  disabled,
+}: {
+  readonly addr: AddressView
+  readonly onSave: (values: z.output<typeof addressFormSchema>) => Promise<void>
+  readonly onCancel: () => void
+  readonly disabled: boolean
+}) {
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<z.input<typeof addressFormSchema>, unknown, z.output<typeof addressFormSchema>>({
+    resolver: zodResolver(addressFormSchema),
+    defaultValues: {
+      label: addr.label,
+      companyName: addr.companyName,
+      contactName: addr.contactName,
+      streetLine1: addr.streetLine1,
+      city: addr.city,
+      country: addr.country,
+      phone: addr.phone ?? "",
+    },
+  })
+
+  return (
+    <form onSubmit={handleSubmit(onSave)} className="flex flex-col gap-2.5">
+      <div className="grid gap-2 sm:grid-cols-2">
+        <FormTextField
+          control={control}
+          name="label"
+          label="Edit label"
+          srOnlyLabel
+          aria-label="Edit label"
+          className="min-h-9 px-2.5 text-xs"
+        />
+        <FormTextField
+          control={control}
+          name="companyName"
+          label="Edit company"
+          srOnlyLabel
+          aria-label="Edit company"
+          className="min-h-9 px-2.5 text-xs"
+        />
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <FormTextField
+          control={control}
+          name="contactName"
+          label="Edit contact"
+          srOnlyLabel
+          aria-label="Edit contact"
+          className="min-h-9 px-2.5 text-xs"
+        />
+        <FormTextField
+          control={control}
+          name="phone"
+          type="tel"
+          label="Edit phone"
+          srOnlyLabel
+          aria-label="Edit phone"
+          placeholder="Phone"
+          className="min-h-9 px-2.5 text-xs"
+        />
+      </div>
+      <FormTextField
+        control={control}
+        name="streetLine1"
+        label="Edit street address"
+        srOnlyLabel
+        aria-label="Edit street address"
+        className="min-h-9 px-2.5 text-xs"
+      />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <FormTextField
+          control={control}
+          name="city"
+          label="Edit city"
+          srOnlyLabel
+          aria-label="Edit city"
+          className="min-h-9 px-2.5 text-xs"
+        />
+        <FormTextField
+          control={control}
+          name="country"
+          label="Edit country"
+          srOnlyLabel
+          aria-label="Edit country"
+          className="min-h-9 px-2.5 text-xs"
+        />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          disabled={disabled || isSubmitting}
+          className="min-h-9 px-3 text-xs font-bold text-navy-deep"
+        >
+          Save
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onCancel}
+          className="min-h-9 px-3 text-xs font-bold text-navy"
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
   )
 }
 
@@ -846,50 +973,49 @@ export function AddressesManagerView({
 }) {
   const router = useRouter()
   const [addresses, setAddresses] = useState(initialAddresses)
-  const [label, setLabel] = useState("")
-  const [companyName, setCompanyName] = useState("")
-  const [contactName, setContactName] = useState("")
-  const [streetLine1, setStreetLine1] = useState("")
-  const [city, setCity] = useState("")
-  const [country, setCountry] = useState("")
-  const [phone, setPhone] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [editLabel, setEditLabel] = useState("")
-  const [editCompanyName, setEditCompanyName] = useState("")
-  const [editContactName, setEditContactName] = useState("")
-  const [editStreetLine1, setEditStreetLine1] = useState("")
-  const [editCity, setEditCity] = useState("")
-  const [editCountry, setEditCountry] = useState("")
-  const [editPhone, setEditPhone] = useState("")
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const createForm = useForm<
+    z.input<typeof addressFormSchema>,
+    unknown,
+    z.output<typeof addressFormSchema>
+  >({
+    resolver: zodResolver(addressFormSchema),
+    defaultValues: {
+      label: "",
+      companyName: "",
+      contactName: "",
+      streetLine1: "",
+      city: "",
+      country: "",
+      phone: "",
+    },
+  })
+
+  async function handleCreate(values: z.output<typeof addressFormSchema>) {
     setError(null)
-    setSubmitting(true)
     try {
       const created = await webApiFetch<AddressView>("/addresses", {
         method: "POST",
         body: JSON.stringify({
-          label: label.trim(),
-          companyName: companyName.trim(),
-          contactName: contactName.trim(),
-          streetLine1: streetLine1.trim(),
-          city: city.trim(),
-          country: country.trim(),
-          phone: phone.trim() || null,
+          label: values.label.trim(),
+          companyName: values.companyName.trim(),
+          contactName: values.contactName.trim(),
+          streetLine1: values.streetLine1.trim(),
+          city: values.city.trim(),
+          country: values.country.trim(),
+          phone: values.phone?.trim() || null,
         }),
       })
       setAddresses((prev) => [created, ...prev])
-      setLabel("")
-      setStreetLine1("")
-      setCity("")
+      createForm.setValue("label", "")
+      createForm.setValue("streetLine1", "")
+      createForm.setValue("city", "")
       router.refresh()
     } catch (caught) {
       setError(caught instanceof WebApiError ? caught.message : "Unable to save address.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
@@ -904,31 +1030,20 @@ export function AddressesManagerView({
     }
   }
 
-  function startEditing(addr: AddressView) {
-    setEditingId(addr.id)
-    setEditLabel(addr.label)
-    setEditCompanyName(addr.companyName)
-    setEditContactName(addr.contactName)
-    setEditStreetLine1(addr.streetLine1)
-    setEditCity(addr.city)
-    setEditCountry(addr.country)
-    setEditPhone(addr.phone ?? "")
-  }
-
-  async function handleSaveEdit(addressId: string) {
+  async function handleSaveEdit(addressId: string, values: z.output<typeof addressFormSchema>) {
     setError(null)
     setSubmitting(true)
     try {
       const updated = await webApiFetch<AddressView>(`/addresses/${addressId}`, {
         method: "PATCH",
         body: JSON.stringify({
-          label: editLabel.trim(),
-          companyName: editCompanyName.trim(),
-          contactName: editContactName.trim(),
-          streetLine1: editStreetLine1.trim(),
-          city: editCity.trim(),
-          country: editCountry.trim(),
-          phone: editPhone.trim() || null,
+          label: values.label.trim(),
+          companyName: values.companyName.trim(),
+          contactName: values.contactName.trim(),
+          streetLine1: values.streetLine1.trim(),
+          city: values.city.trim(),
+          country: values.country.trim(),
+          phone: values.phone?.trim() || null,
         }),
       })
       setAddresses((prev) => prev.map((a) => (a.id === addressId ? updated : a)))
@@ -942,7 +1057,7 @@ export function AddressesManagerView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {error ? (
         <div
           role="alert"
@@ -953,212 +1068,155 @@ export function AddressesManagerView({
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[1.25fr_0.9fr]">
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           {addresses.length === 0 ? (
-            <div className="rounded-xl border border-border bg-white p-8 text-center">
-              <MapPin className="mx-auto size-8 text-muted-foreground" aria-hidden="true" />
-              <h2 className="mt-3 text-base font-bold text-navy">No saved addresses yet</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Save collection and receiving locations. Existing booking snapshots remain intact if
-                an address is updated or removed.
-              </p>
-            </div>
+            <Card>
+              <CardContent className="p-8 text-center">
+                <MapPin className="mx-auto size-8 text-muted-foreground" aria-hidden="true" />
+                <h2 className="mt-3 text-base font-bold text-navy">No saved addresses yet</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Save collection and receiving locations. Existing booking snapshots remain intact
+                  if an address is updated or removed.
+                </p>
+              </CardContent>
+            </Card>
           ) : (
             addresses.map((addr) => (
-              <div
-                key={addr.id}
-                className="space-y-3 rounded-xl border border-border bg-white p-5 text-xs"
-              >
-                {editingId === addr.id ? (
-                  <div className="space-y-2.5">
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <input
-                        type="text"
-                        aria-label="Edit label"
-                        value={editLabel}
-                        onChange={(e) => setEditLabel(e.target.value)}
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                      <input
-                        type="text"
-                        aria-label="Edit company"
-                        value={editCompanyName}
-                        onChange={(e) => setEditCompanyName(e.target.value)}
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <input
-                        type="text"
-                        aria-label="Edit contact"
-                        value={editContactName}
-                        onChange={(e) => setEditContactName(e.target.value)}
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                      <input
-                        type="tel"
-                        aria-label="Edit phone"
-                        value={editPhone}
-                        onChange={(e) => setEditPhone(e.target.value)}
-                        placeholder="Phone"
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      aria-label="Edit street address"
-                      value={editStreetLine1}
-                      onChange={(e) => setEditStreetLine1(e.target.value)}
-                      className="min-h-9 w-full rounded-md border border-border px-2.5 text-xs"
+              <Card key={addr.id}>
+                <CardContent className="flex flex-col gap-3 p-5 text-xs">
+                  {editingId === addr.id ? (
+                    <AddressEditForm
+                      addr={addr}
+                      disabled={submitting}
+                      onSave={(values) => handleSaveEdit(addr.id, values)}
+                      onCancel={() => setEditingId(null)}
                     />
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <input
-                        type="text"
-                        aria-label="Edit city"
-                        value={editCity}
-                        onChange={(e) => setEditCity(e.target.value)}
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                      <input
-                        type="text"
-                        aria-label="Edit country"
-                        value={editCountry}
-                        onChange={(e) => setEditCountry(e.target.value)}
-                        className="min-h-9 rounded-md border border-border px-2.5 text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleSaveEdit(addr.id)}
-                        className="inline-flex min-h-9 items-center rounded-md bg-orange px-3 font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(null)}
-                        className="inline-flex min-h-9 items-center rounded-md border border-border px-3 font-bold text-navy"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-bold text-navy">{addr.label}</div>
-                      <div className="mt-0.5 text-muted-foreground">
-                        {addr.companyName} · Contact: {addr.contactName}
-                        {addr.phone ? ` (${addr.phone})` : ""}
+                  ) : (
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-bold text-navy">{addr.label}</div>
+                        <div className="mt-0.5 text-muted-foreground">
+                          {addr.companyName} · Contact: {addr.contactName}
+                          {addr.phone ? ` (${addr.phone})` : ""}
+                        </div>
+                        <div className="mt-1 text-navy">
+                          {addr.streetLine1}, {addr.city}, {addr.country}
+                        </div>
                       </div>
-                      <div className="mt-1 text-navy">
-                        {addr.streetLine1}, {addr.city}, {addr.country}
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setEditingId(addr.id)}
+                          className="min-h-9 gap-1 px-3 text-xs font-bold text-navy"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => void handleDelete(addr.id)}
+                          className="min-h-9 gap-1 border-red-200 bg-red-50 px-3 text-xs font-bold text-red-900 hover:bg-red-100"
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => startEditing(addr)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-md border border-border px-3 font-bold text-navy hover:bg-slate-50"
-                      >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(addr.id)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-3 font-bold text-red-900 hover:bg-red-100"
-                      >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </CardContent>
+              </Card>
             ))
           )}
         </div>
 
-        <form
-          onSubmit={handleCreate}
-          className="h-fit space-y-3 rounded-xl border border-border bg-white p-6"
-        >
-          <h2 className="text-base font-bold text-navy">Add saved location</h2>
-          <input
-            type="text"
-            aria-label="Location label"
-            placeholder="Location label (e.g. Lagos Warehouse)"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            required
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <input
-            type="text"
-            aria-label="Company name"
-            placeholder="Company name"
-            value={companyName}
-            onChange={(e) => setCompanyName(e.target.value)}
-            required
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <input
-            type="text"
-            aria-label="Site contact name"
-            placeholder="Site contact name"
-            value={contactName}
-            onChange={(e) => setContactName(e.target.value)}
-            required
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <input
-            type="text"
-            aria-label="Street address"
-            placeholder="Street address"
-            value={streetLine1}
-            onChange={(e) => setStreetLine1(e.target.value)}
-            required
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <input
-              type="text"
-              aria-label="City"
-              placeholder="City"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              required
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-            <input
-              type="text"
-              aria-label="Country"
-              placeholder="Country"
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              required
-              className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-            />
-          </div>
-          <input
-            type="tel"
-            aria-label="Contact phone"
-            placeholder="Phone (optional)"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            className="min-h-10 w-full rounded-md border border-border px-3 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex min-h-10 w-full items-center justify-center rounded-md bg-orange px-4 text-xs font-bold text-navy-deep hover:bg-orange-hover disabled:opacity-60"
-          >
-            Save location
-          </button>
-        </form>
+        <Card className="h-fit">
+          <CardContent className="p-6">
+            <form onSubmit={createForm.handleSubmit(handleCreate)} className="flex flex-col gap-3">
+              <h2 className="text-base font-bold text-navy">Add saved location</h2>
+              <FormTextField
+                control={createForm.control}
+                name="label"
+                label="Location label"
+                srOnlyLabel
+                aria-label="Location label"
+                placeholder="Location label (e.g. Lagos Warehouse)"
+                required
+                className="min-h-10"
+              />
+              <FormTextField
+                control={createForm.control}
+                name="companyName"
+                label="Company name"
+                srOnlyLabel
+                aria-label="Company name"
+                placeholder="Company name"
+                required
+                className="min-h-10"
+              />
+              <FormTextField
+                control={createForm.control}
+                name="contactName"
+                label="Site contact name"
+                srOnlyLabel
+                aria-label="Site contact name"
+                placeholder="Site contact name"
+                required
+                className="min-h-10"
+              />
+              <FormTextField
+                control={createForm.control}
+                name="streetLine1"
+                label="Street address"
+                srOnlyLabel
+                aria-label="Street address"
+                placeholder="Street address"
+                required
+                className="min-h-10"
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <FormTextField
+                  control={createForm.control}
+                  name="city"
+                  label="City"
+                  srOnlyLabel
+                  aria-label="City"
+                  placeholder="City"
+                  required
+                  className="min-h-10"
+                />
+                <FormTextField
+                  control={createForm.control}
+                  name="country"
+                  label="Country"
+                  srOnlyLabel
+                  aria-label="Country"
+                  placeholder="Country"
+                  required
+                  className="min-h-10"
+                />
+              </div>
+              <FormTextField
+                control={createForm.control}
+                name="phone"
+                type="tel"
+                label="Contact phone"
+                srOnlyLabel
+                aria-label="Contact phone"
+                placeholder="Phone (optional)"
+                className="min-h-10"
+              />
+              <Button
+                type="submit"
+                disabled={createForm.formState.isSubmitting}
+                className="min-h-10 w-full text-xs font-bold text-navy-deep"
+              >
+                Save location
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       </div>
     </div>
   )
@@ -1217,23 +1275,26 @@ export function NotificationsInboxView({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-white p-5">
-        <div className="flex items-center gap-2 text-sm font-bold text-navy">
-          <Bell className="size-4 text-orange-text" aria-hidden="true" />
-          <span>{unreadCount} unread notifications</span>
-        </div>
-        {unreadCount > 0 ? (
-          <button
-            type="button"
-            onClick={() => void markAllRead()}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-navy px-4 text-xs font-bold text-white hover:bg-navy-deep"
-          >
-            <Check className="size-3.5" aria-hidden="true" />
-            <span>Mark all as read</span>
-          </button>
-        ) : null}
-      </div>
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 p-5">
+          <div className="flex items-center gap-2 text-sm font-bold text-navy">
+            <Bell className="size-4 text-orange-text" aria-hidden="true" />
+            <span>{unreadCount} unread notifications</span>
+          </div>
+          {unreadCount > 0 ? (
+            <Button
+              type="button"
+              variant="navy"
+              onClick={() => void markAllRead()}
+              className="min-h-9 gap-1.5 px-4 text-xs font-bold"
+            >
+              <Check className="size-3.5" aria-hidden="true" />
+              <span>Mark all as read</span>
+            </Button>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {error ? (
         <div
@@ -1245,68 +1306,135 @@ export function NotificationsInboxView({
       ) : null}
 
       {items.length === 0 ? (
-        <div className="rounded-xl border border-border bg-white p-8 text-center text-xs text-muted-foreground">
-          You are caught up. Notifications from booking confirmations, milestones, and deliveries
-          appear here.
-        </div>
+        <Card>
+          <CardContent className="p-8 text-center text-xs text-muted-foreground">
+            You are caught up. Notifications from booking confirmations, milestones, and deliveries
+            appear here.
+          </CardContent>
+        </Card>
       ) : (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           {items.map((item) => (
-            <div
+            <Card
               key={item.id}
-              className={`flex flex-wrap items-start justify-between gap-4 rounded-xl border p-5 text-xs ${
-                item.readAt ? "border-border bg-white" : "border-orange/40 bg-amber-50/40"
-              }`}
+              className={item.readAt ? "bg-white" : "border-orange/40 bg-amber-50/40"}
             >
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-navy">{item.title}</span>
-                  {item.reference ? (
-                    <span className="text-[11px] font-bold text-orange-text uppercase">
-                      {item.reference}
-                    </span>
-                  ) : null}
+              <CardContent className="flex flex-wrap items-start justify-between gap-4 p-5 text-xs">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-navy">{item.title}</span>
+                    {item.reference ? (
+                      <span className="text-[11px] font-bold text-orange-text uppercase">
+                        {item.reference}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-muted-foreground">{item.body}</p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {formatDateTime(item.createdAt)}
+                  </p>
                 </div>
-                <p className="mt-1 text-muted-foreground">{item.body}</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {formatDateTime(item.createdAt)}
-                </p>
-              </div>
 
-              <div className="flex items-center gap-2">
-                {item.resourceType === "shipment" && item.resourceId ? (
-                  <Link
-                    href={`${base}/shipments/${item.resourceId}`}
-                    className="font-bold text-navy hover:underline"
-                  >
-                    Open shipment
-                  </Link>
-                ) : null}
-                {item.resourceType === "booking" && item.resourceId ? (
-                  <Link
-                    href={`${base}/bookings/${item.resourceId}`}
-                    className="font-bold text-navy hover:underline"
-                  >
-                    Open booking
-                  </Link>
-                ) : null}
-                {!item.readAt ? (
-                  <button
-                    type="button"
-                    onClick={() => void markIdsRead([item.id])}
-                    className="rounded-md border border-border bg-white px-3 py-1.5 font-bold text-navy hover:bg-slate-50"
-                  >
-                    Mark read
-                  </button>
-                ) : (
-                  <span className="text-muted-foreground">Read</span>
-                )}
-              </div>
-            </div>
+                <div className="flex items-center gap-2">
+                  {item.resourceType === "shipment" && item.resourceId ? (
+                    <Link
+                      href={`${base}/shipments/${item.resourceId}`}
+                      className="font-bold text-navy hover:underline"
+                    >
+                      Open shipment
+                    </Link>
+                  ) : null}
+                  {item.resourceType === "booking" && item.resourceId ? (
+                    <Link
+                      href={`${base}/bookings/${item.resourceId}`}
+                      className="font-bold text-navy hover:underline"
+                    >
+                      Open booking
+                    </Link>
+                  ) : null}
+                  {!item.readAt ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void markIdsRead([item.id])}
+                      className="min-h-8 bg-white px-3 text-xs font-bold text-navy"
+                    >
+                      Mark read
+                    </Button>
+                  ) : (
+                    <span className="text-muted-foreground">Read</span>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
           ))}
         </div>
       )}
     </div>
+  )
+}
+
+const exceptionNotesFormSchema = z.object({
+  nextAction: z.string().max(500).optional(),
+  lastCustomerUpdate: z.string().max(500).optional(),
+})
+
+function ExceptionNotesForm({
+  item,
+  disabled,
+  onSave,
+}: {
+  readonly item: ExceptionItemView
+  readonly disabled: boolean
+  readonly onSave: (values: z.output<typeof exceptionNotesFormSchema>) => Promise<void>
+}) {
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof exceptionNotesFormSchema>,
+    unknown,
+    z.output<typeof exceptionNotesFormSchema>
+  >({
+    resolver: zodResolver(exceptionNotesFormSchema),
+    defaultValues: {
+      nextAction: item.nextAction ?? "",
+      lastCustomerUpdate: item.lastCustomerUpdate ?? "",
+    },
+  })
+
+  return (
+    <form
+      onSubmit={handleSubmit(onSave)}
+      className="grid gap-2 border-t border-border pt-3 sm:grid-cols-3"
+    >
+      <FormTextField
+        control={control}
+        name="nextAction"
+        label={`Next action for ${item.id}`}
+        srOnlyLabel
+        aria-label={`Next action for ${item.id}`}
+        placeholder="Next operational action"
+        className="min-h-9 px-3 text-xs"
+      />
+      <FormTextField
+        control={control}
+        name="lastCustomerUpdate"
+        label={`Last customer update for ${item.id}`}
+        srOnlyLabel
+        aria-label={`Last customer update for ${item.id}`}
+        placeholder="Last customer communication"
+        className="min-h-9 px-3 text-xs"
+      />
+      <Button
+        type="submit"
+        disabled={disabled || isSubmitting}
+        className="min-h-9 px-3 text-xs font-bold text-navy-deep"
+      >
+        Save handoff notes
+      </Button>
+    </form>
   )
 }
 
@@ -1319,9 +1447,6 @@ export function AdminExceptionsQueueView({
 }) {
   const router = useRouter()
   const [items, setItems] = useState(initialExceptions)
-  const [notesMap, setNotesMap] = useState<
-    Record<string, { nextAction: string; lastCustomerUpdate: string }>
-  >({})
   const [error, setError] = useState<string | null>(null)
   const [updatingId, setUpdatingId] = useState<string | null>(null)
 
@@ -1352,14 +1477,16 @@ export function AdminExceptionsQueueView({
 
   if (items.length === 0) {
     return (
-      <div className="rounded-xl border border-border bg-white p-6 text-xs text-muted-foreground">
-        No active or historical exception queue items for assigned companies.
-      </div>
+      <Card>
+        <CardContent className="p-6 text-xs text-muted-foreground">
+          No active or historical exception queue items for assigned companies.
+        </CardContent>
+      </Card>
     )
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       {error ? (
         <div
           role="alert"
@@ -1369,25 +1496,21 @@ export function AdminExceptionsQueueView({
         </div>
       ) : null}
 
-      {items.map((item) => {
-        const draft = notesMap[item.id] ?? {
-          nextAction: item.nextAction ?? "",
-          lastCustomerUpdate: item.lastCustomerUpdate ?? "",
-        }
-        return (
-          <div
-            key={item.id}
-            className="space-y-3 rounded-xl border border-border bg-white p-5 text-xs"
-          >
+      {items.map((item) => (
+        <Card key={item.id}>
+          <CardContent className="flex flex-col gap-3 p-5 text-xs">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-orange-text uppercase">
                     {item.exceptionType.replaceAll("_", " ")}
                   </span>
-                  <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-bold text-navy capitalize">
+                  <Badge
+                    variant="outline"
+                    className="bg-surface text-xs font-bold text-navy capitalize"
+                  >
                     {item.status.replaceAll("_", " ")}
-                  </span>
+                  </Badge>
                   {item.ownerStaffName ? (
                     <span className="text-muted-foreground">Owner: {item.ownerStaffName}</span>
                   ) : null}
@@ -1401,8 +1524,9 @@ export function AdminExceptionsQueueView({
               </div>
               {item.status !== "resolved" ? (
                 <div className="flex flex-wrap gap-2">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
                     disabled={updatingId === item.id}
                     onClick={() =>
                       void updateException(item.id, {
@@ -1410,68 +1534,38 @@ export function AdminExceptionsQueueView({
                         ownerStaffId: currentUserId,
                       })
                     }
-                    className="rounded-md border border-border bg-white px-3 py-1.5 font-bold text-navy hover:bg-slate-50"
+                    className="min-h-8 bg-white px-3 text-xs font-bold text-navy"
                   >
                     Take over
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="navy"
                     disabled={updatingId === item.id}
                     onClick={() => void updateException(item.id, { status: "resolved" })}
-                    className="rounded-md bg-navy px-3 py-1.5 font-bold text-white hover:bg-navy-deep"
+                    className="min-h-8 px-3 text-xs font-bold"
                   >
                     Resolve
-                  </button>
+                  </Button>
                 </div>
               ) : null}
             </div>
 
             {item.status !== "resolved" ? (
-              <div className="grid gap-2 border-t border-border pt-3 sm:grid-cols-3">
-                <input
-                  type="text"
-                  aria-label={`Next action for ${item.id}`}
-                  placeholder="Next operational action"
-                  value={draft.nextAction}
-                  onChange={(e) =>
-                    setNotesMap((prev) => ({
-                      ...prev,
-                      [item.id]: { ...draft, nextAction: e.target.value },
-                    }))
-                  }
-                  className="min-h-9 rounded-md border border-border px-3"
-                />
-                <input
-                  type="text"
-                  aria-label={`Last customer update for ${item.id}`}
-                  placeholder="Last customer communication"
-                  value={draft.lastCustomerUpdate}
-                  onChange={(e) =>
-                    setNotesMap((prev) => ({
-                      ...prev,
-                      [item.id]: { ...draft, lastCustomerUpdate: e.target.value },
-                    }))
-                  }
-                  className="min-h-9 rounded-md border border-border px-3"
-                />
-                <button
-                  type="button"
-                  disabled={updatingId === item.id}
-                  onClick={() =>
-                    void updateException(item.id, {
-                      nextAction: draft.nextAction,
-                      lastCustomerUpdate: draft.lastCustomerUpdate,
-                    })
-                  }
-                  className="min-h-9 rounded-md bg-orange px-3 font-bold text-navy-deep hover:bg-orange-hover"
-                >
-                  Save handoff notes
-                </button>
-              </div>
+              <ExceptionNotesForm
+                item={item}
+                disabled={updatingId === item.id}
+                onSave={(values) =>
+                  updateException(item.id, {
+                    nextAction: values.nextAction ?? "",
+                    lastCustomerUpdate: values.lastCustomerUpdate ?? "",
+                  })
+                }
+              />
             ) : null}
-          </div>
-        )
-      })}
+          </CardContent>
+        </Card>
+      ))}
     </div>
   )
 }
