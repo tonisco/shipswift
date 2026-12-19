@@ -4,9 +4,13 @@ import { Suspense } from "react"
 import { QuotePricingEditorView } from "@/components/quotes-views"
 import { WorkspaceShell } from "@/components/workspace-shell"
 import { requirePortalActor } from "@/server/auth/portal-guard"
+import { createAdminRepo } from "@/server/composition/admin"
 import { createQuotesRepo } from "@/server/composition/quotes"
 import { AuthorizationError, NotFoundError } from "@/server/modules/identity/domain/errors"
-import { getQuoteDetailForActor } from "@/server/modules/quotes/application/use-cases"
+import {
+  getConfiguredQuoteRate,
+  getQuoteDetailForActor,
+} from "@/server/modules/quotes/application/use-cases"
 
 async function AdminQuoteEditorInner({
   params,
@@ -41,6 +45,9 @@ async function AdminQuoteEditorInner({
     throw error
   }
 
+  const configuredRate = quote.versions.some((v) => v.status === "draft")
+    ? null
+    : await getConfiguredQuoteRate(createAdminRepo(), quote)
   return (
     <WorkspaceShell
       portal="admin"
@@ -56,7 +63,11 @@ async function AdminQuoteEditorInner({
       title={`Price offer · ${quote.reference}`}
       subtitle="Build itemized customer charges, internal carrier cost estimates, and offer expiry."
     >
-      <QuotePricingEditorView quote={quote} canEditPricing={actor.staffRole === "operations"} />
+      <QuotePricingEditorView
+        configuredRate={configuredRate}
+        quote={quote}
+        canEditPricing={actor.staffRole === "operations"}
+      />
     </WorkspaceShell>
   )
 }
