@@ -182,7 +182,7 @@ test.describe("R4 documents, billing, claims, and support", () => {
         },
         { times: 1 },
       )
-      const transfer = page.waitForRequest("**/api/v1/documents/transfer/*")
+      const transfer = page.waitForRequest("**/api/v1/storage/transfer/*")
       const saved = page.waitForEvent("download")
       await downloadButton.click()
       expect((await transfer).headers()["if-match"]).toBe('"fixture-etag"')

@@ -112,7 +112,7 @@ export class LocalPrivateObjectStore implements PrivateObjectStore {
     )
 
     return {
-      uploadUrl: `${this.appUrl}/api/v1/documents/transfer/${token}`,
+      uploadUrl: `${this.appUrl}/api/v1/storage/transfer/${token}`,
       method: "PUT",
       headers: { "Content-Type": input.mimeType },
       expiresAt,
@@ -195,7 +195,7 @@ export class LocalPrivateObjectStore implements PrivateObjectStore {
     )
 
     return {
-      downloadUrl: `${this.appUrl}/api/v1/documents/transfer/${token}`,
+      downloadUrl: `${this.appUrl}/api/v1/storage/transfer/${token}`,
       expiresAt,
     }
   }
