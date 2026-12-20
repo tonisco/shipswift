@@ -34,6 +34,10 @@ tags:
     description: Account deletion workflow administration and audit compliance
   - name: Webhooks
     description: Authenticated provider callbacks
+  - name: Admin
+    description: Config-admin management of rate rules, service areas, notification templates, and integrations
+  - name: Reports
+    description: Role-scoped operational KPIs, financial reconciliation reports, and private expiring CSV exports
 paths:
   /health:
     get:
@@ -1912,6 +1916,216 @@ paths:
       responses:
         "200":
           description: Refund request updated or executed
+  /rate-rules:
+    get:
+      tags: [Admin]
+      operationId: listRateRules
+      summary: List effective-dated rate rules and versions (config_admin)
+      responses:
+        "200":
+          description: Rate rules list
+    post:
+      tags: [Admin]
+      operationId: createRateRule
+      summary: Create a rate rule and initial pricing version (config_admin)
+      responses:
+        "201":
+          description: Rate rule created
+  /rate-rules/{ruleId}:
+    patch:
+      tags: [Admin]
+      operationId: updateRateRule
+      summary: Update rate rule status or publish a new version without changing historical quotes (config_admin)
+      parameters:
+        - name: ruleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Rate rule updated
+  /rate-rules/preview:
+    post:
+      tags: [Admin]
+      operationId: previewRateRule
+      summary: Preview effective-dated pricing calculation for a lane and chargeable weight
+      responses:
+        "200":
+          description: Rate preview calculation
+  /service-areas:
+    get:
+      tags: [Admin]
+      operationId: listServiceAreas
+      summary: List covered service corridors and lead times (config_admin)
+      responses:
+        "200":
+          description: Service areas list
+    post:
+      tags: [Admin]
+      operationId: createServiceArea
+      summary: Create a service coverage corridor (config_admin)
+      responses:
+        "201":
+          description: Service area created
+  /service-areas/{areaId}:
+    patch:
+      tags: [Admin]
+      operationId: updateServiceArea
+      summary: Update service corridor lead times or status (config_admin)
+      parameters:
+        - name: areaId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Service area updated
+  /notification-templates:
+    get:
+      tags: [Admin]
+      operationId: listNotificationTemplates
+      summary: List versioned notification templates (config_admin)
+      responses:
+        "200":
+          description: Notification templates list
+  /notification-templates/{templateId}:
+    patch:
+      tags: [Admin]
+      operationId: updateNotificationTemplate
+      summary: Save a draft or publish a notification template version (config_admin)
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Notification template updated
+  /notification-templates/{templateId}/test:
+    post:
+      tags: [Admin]
+      operationId: sendNotificationTemplateTest
+      summary: Send a controlled template test to a verified active staff email (config_admin)
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Test notification dispatched and audited
+  /integrations:
+    get:
+      tags: [Admin]
+      operationId: listIntegrations
+      summary: List non-secret provider integration connection health (config_admin)
+      responses:
+        "200":
+          description: Integration health list
+  /integrations/{integrationId}/events:
+    get:
+      tags: [Admin]
+      operationId: listIntegrationEvents
+      summary: List sanitized integration outbox and webhook events (config_admin)
+      parameters:
+        - name: integrationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Sanitized events list
+  /integrations/{integrationId}/events/{eventId}/retry:
+    post:
+      tags: [Admin]
+      operationId: retryIntegrationEvent
+      summary: Safely requeue a failed integration outbox event (config_admin)
+      parameters:
+        - name: integrationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Event requeued for delivery
+  /reports/operations:
+    get:
+      tags: [Reports]
+      operationId: getOperationsReport
+      summary: Scoped operations KPI and exception metrics (operations)
+      responses:
+        "200":
+          description: Operations report
+  /reports/finance:
+    get:
+      tags: [Reports]
+      operationId: getFinanceReport
+      summary: Scoped financial totals by currency and shipment margin reconciliation (finance)
+      responses:
+        "200":
+          description: Finance report
+  /reports/exports:
+    get:
+      tags: [Reports]
+      operationId: listReportExports
+      summary: List generated report export jobs in role scope
+      responses:
+        "200":
+          description: Report exports list
+    post:
+      tags: [Reports]
+      operationId: createReportExport
+      summary: Queue a private expiring CSV report export (operations or finance)
+      responses:
+        "201":
+          description: Report export queued
+  /reports/exports/{exportId}:
+    get:
+      tags: [Reports]
+      operationId: getReportExport
+      summary: Inspect report export job status and expiry
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Report export detail
+  /reports/exports/{exportId}/download:
+    get:
+      tags: [Reports]
+      operationId: downloadReportExport
+      summary: Download generated private CSV export before expiry
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Private CSV download
+  /webhooks/carriers/{carrier}:
+    post:
+      tags: [Webhooks]
+      operationId: receiveCarrierWebhook
+      summary: Receive HMAC-signed carrier tracking webhook with deduplication
+      security: []
+      parameters:
+        - name: carrier
+          in: path
+          required: true
+          description: Carrier UUID bound to the configured signing secret
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Carrier webhook durably queued or previously received
+        "401":
+          description: Invalid signature or carrier binding
 components:
   securitySchemes:
     sessionCookie:

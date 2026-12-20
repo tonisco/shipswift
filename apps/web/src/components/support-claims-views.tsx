@@ -1,5 +1,6 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,8 +11,19 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { useForm, useWatch } from "react-hook-form"
+import { z } from "zod"
 
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import {
+  FormCheckboxField,
+  FormSelectField,
+  FormTextareaField,
+  FormTextField,
+} from "@/components/ui/form-field"
 import {
   CLAIM_STATUSES,
   CLAIM_TYPES,
@@ -26,17 +38,12 @@ import {
 } from "@/contracts/money"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type {
-  ClaimType,
   ClaimView,
-  InvoiceDisputeStatus,
   InvoiceDisputeView,
   InvoiceView,
   LossPolicyView,
 } from "@/server/modules/billing/domain/billing"
-import type {
-  SupportTicketStatus,
-  SupportTicketView,
-} from "@/server/modules/support/domain/support"
+import type { SupportTicketView } from "@/server/modules/support/domain/support"
 
 export interface SupportCompanyOption {
   readonly id: string
@@ -85,6 +92,13 @@ function statusBadgeClass(status: string): string {
   }
 }
 
+const createSupportTicketFormSchema = z.object({
+  companyId: z.string(),
+  shipmentId: z.string(),
+  subject: z.string().trim().min(3, "Enter a ticket subject (at least 3 characters).").max(200),
+  message: z.string().trim().min(2, "Enter an initial message.").max(2000),
+})
+
 export function SupportTicketsDirectoryView({
   portal,
   initialTickets,
@@ -100,69 +114,92 @@ export function SupportTicketsDirectoryView({
 }) {
   const router = useRouter()
   const base = `/${portal}`
-  const [companyId, setCompanyId] = useState(companies[0]?.id ?? "")
-  const [shipmentId, setShipmentId] = useState("")
-  const [subject, setSubject] = useState("")
-  const [message, setMessage] = useState("")
-  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const filteredShipments = companyId
-    ? shipments.filter((s) => s.companyId === companyId)
+  const {
+    control,
+    handleSubmit,
+    setValue,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof createSupportTicketFormSchema>,
+    unknown,
+    z.output<typeof createSupportTicketFormSchema>
+  >({
+    resolver: zodResolver(createSupportTicketFormSchema),
+    defaultValues: {
+      companyId: companies[0]?.id ?? "",
+      shipmentId: "",
+      subject: "",
+      message: "",
+    },
+  })
+
+  const watchedCompanyId = useWatch({ control, name: "companyId" }) ?? ""
+  const prevCompanyRef = useRef(watchedCompanyId)
+
+  useEffect(() => {
+    if (prevCompanyRef.current !== watchedCompanyId) {
+      prevCompanyRef.current = watchedCompanyId
+      setValue("shipmentId", "")
+    }
+  }, [watchedCompanyId, setValue])
+
+  const filteredShipments = watchedCompanyId
+    ? shipments.filter((s) => s.companyId === watchedCompanyId)
     : shipments
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function onCreate(values: z.output<typeof createSupportTicketFormSchema>) {
     setError(null)
-    setSubmitting(true)
     try {
       const created = await webApiFetch<SupportTicketView>("/tickets", {
         method: "POST",
         body: JSON.stringify({
-          ...(companyId ? { companyId } : {}),
-          ...(shipmentId ? { shipmentId } : {}),
-          subject: subject.trim(),
-          message: message.trim(),
+          ...(values.companyId ? { companyId: values.companyId } : {}),
+          ...(values.shipmentId ? { shipmentId: values.shipmentId } : {}),
+          subject: values.subject.trim(),
+          message: values.message.trim(),
         }),
       })
       router.push(`${base}/support/${created.id}`)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to open support ticket.")
-    } finally {
-      setSubmitting(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
-      <div className="space-y-4">
+      <div className="flex flex-col gap-4">
         {initialTickets.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border bg-white p-8 text-center">
-            <LifeBuoy className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-            <h2 className="mt-3 text-base font-bold text-navy">No support tickets yet</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Open a ticket to coordinate with ShipSwift operations and finance teams.
-            </p>
-          </div>
+          <Card className="border-dashed">
+            <CardContent className="p-8 text-center">
+              <LifeBuoy className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+              <h2 className="mt-3 text-base font-bold text-navy">No support tickets yet</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Open a ticket to coordinate with ShipSwift operations and finance teams.
+              </p>
+            </CardContent>
+          </Card>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-white">
+          <Card className="overflow-hidden">
             <div className="divide-y divide-border">
               {initialTickets.map((ticket) => (
                 <div
                   key={ticket.id}
                   className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="space-y-1">
+                  <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-navy">
                         {ticket.reference}
                       </span>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusBadgeClass(ticket.status)}`}
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold capitalize ${statusBadgeClass(ticket.status)}`}
                       >
                         {ticket.status.replace(/_/g, " ")}
-                      </span>
+                      </Badge>
                     </div>
                     <h2 className="text-base font-bold text-navy">
                       <Link href={`${base}/support/${ticket.id}`} className="hover:underline">
@@ -184,90 +221,80 @@ export function SupportTicketsDirectoryView({
                 </div>
               ))}
             </div>
-          </div>
+          </Card>
         )}
       </div>
 
-      <aside
-        aria-label="Open support ticket"
-        className="rounded-xl border border-border bg-white p-5"
-      >
-        <form onSubmit={handleCreate} className="space-y-4">
-          <h2 className="text-base font-bold text-navy">
-            {isStaff ? "Create ticket for customer" : "Open a support ticket"}
-          </h2>
-          {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
-              {error}
-            </div>
-          ) : null}
-          <label className="block text-sm font-semibold text-navy">
-            Company
-            <select
-              value={companyId}
-              onChange={(e) => {
-                setCompanyId(e.target.value)
-                setShipmentId("")
-              }}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Related shipment (optional)
-            <select
-              value={shipmentId}
-              onChange={(e) => setShipmentId(e.target.value)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              <option value="">General inquiry</option>
-              {filteredShipments.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.reference}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Subject
-            <input
-              type="text"
+      <Card aria-label="Open support ticket" className="h-fit">
+        <CardContent className="p-5">
+          <form onSubmit={handleSubmit(onCreate)} className="flex flex-col gap-4">
+            <h2 className="text-base font-bold text-navy">
+              {isStaff ? "Create ticket for customer" : "Open a support ticket"}
+            </h2>
+            {error ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+                {error}
+              </div>
+            ) : null}
+            <FormSelectField
+              control={control}
+              name="companyId"
+              label="Company"
+              labelClassName="text-sm font-semibold text-navy"
+              className="h-11 bg-surface"
+              options={companies.map((c) => ({ value: c.id, label: c.name }))}
+            />
+            <FormSelectField
+              control={control}
+              name="shipmentId"
+              label="Related shipment (optional)"
+              labelClassName="text-sm font-semibold text-navy"
+              className="h-11 bg-surface"
+              options={[
+                { value: "", label: "General inquiry" },
+                ...filteredShipments.map((s) => ({ value: s.id, label: s.reference })),
+              ]}
+            />
+            <FormTextField
+              control={control}
+              name="subject"
+              label="Subject"
               required
-              minLength={3}
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
               placeholder="Customs documentation question"
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+              labelClassName="text-sm font-semibold text-navy"
+              className="h-11 bg-surface"
             />
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Initial message
-            <textarea
+            <FormTextareaField
+              control={control}
+              name="message"
               rows={4}
+              label="Initial message"
               required
-              minLength={2}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
+              labelClassName="text-sm font-semibold text-navy"
+              className="bg-surface"
             />
-          </label>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-          >
-            {submitting ? "Creating..." : "Create support ticket"}
-          </button>
-        </form>
-      </aside>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-11 w-full text-sm font-semibold text-navy-deep"
+            >
+              {isSubmitting ? "Creating..." : "Create support ticket"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   )
 }
+
+const ticketReplyFormSchema = z.object({
+  body: z.string().trim().min(1, "Enter a message.").max(2000),
+  isInternal: z.boolean(),
+})
+
+const ticketStatusFormSchema = z.object({
+  status: z.enum(SUPPORT_TICKET_STATUSES),
+})
 
 export function SupportTicketDetailView({
   portal,
@@ -281,190 +308,230 @@ export function SupportTicketDetailView({
   const router = useRouter()
   const base = `/${portal}`
   const [ticket, setTicket] = useState(initialTicket)
-  const [body, setBody] = useState("")
-  const [isInternal, setIsInternal] = useState(false)
-  const [nextStatus, setNextStatus] = useState<SupportTicketStatus>(initialTicket.status)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleReply(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const replyForm = useForm<
+    z.input<typeof ticketReplyFormSchema>,
+    unknown,
+    z.output<typeof ticketReplyFormSchema>
+  >({
+    resolver: zodResolver(ticketReplyFormSchema),
+    defaultValues: {
+      body: "",
+      isInternal: false,
+    },
+  })
+
+  const statusForm = useForm<
+    z.input<typeof ticketStatusFormSchema>,
+    unknown,
+    z.output<typeof ticketStatusFormSchema>
+  >({
+    resolver: zodResolver(ticketStatusFormSchema),
+    defaultValues: {
+      status: initialTicket.status,
+    },
+  })
+
+  const busy = replyForm.formState.isSubmitting || statusForm.formState.isSubmitting
+
+  async function handleReply(values: z.output<typeof ticketReplyFormSchema>) {
     setError(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<SupportTicketView>(`/tickets/${ticket.id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ body: body.trim(), isInternal: isStaff ? isInternal : false }),
+        body: JSON.stringify({
+          body: values.body.trim(),
+          isInternal: isStaff ? values.isInternal : false,
+        }),
       })
       setTicket(updated)
-      setNextStatus(updated.status)
-      setBody("")
-      setIsInternal(false)
+      statusForm.setValue("status", updated.status)
+      replyForm.reset({ body: "", isInternal: false })
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to send message.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleStatusUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleStatusUpdate(values: z.output<typeof ticketStatusFormSchema>) {
     setError(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<SupportTicketView>(`/tickets/${ticket.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: values.status }),
       })
       setTicket(updated)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to update ticket status.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
-      <div className="space-y-6">
+      <div className="flex flex-col gap-6">
         {error ? (
           <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
             {error}
           </div>
         ) : null}
 
-        <section className="rounded-xl border border-border bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-mono text-xs font-semibold text-muted-foreground">
-                {ticket.reference} · {ticket.companyName}
-              </p>
-              <h2 className="mt-1 text-xl font-bold text-navy">{ticket.subject}</h2>
-            </div>
-            <span
-              className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(ticket.status)}`}
-            >
-              {ticket.status.replace(/_/g, " ")}
-            </span>
-          </div>
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-white p-6">
-          <h3 className="text-base font-bold text-navy">Conversation history</h3>
-          <div className="space-y-3">
-            {ticket.messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`rounded-lg border p-4 ${
-                  msg.isInternal ? "border-amber-200 bg-amber-50" : "border-border bg-surface"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span className="font-bold text-navy">{msg.authorName}</span>
-                  <div className="flex items-center gap-2">
-                    {msg.isInternal ? (
-                      <span className="rounded bg-amber-200 px-2 py-0.5 font-semibold text-amber-950">
-                        Internal note
-                      </span>
-                    ) : null}
-                    <span>{formatDateTime(msg.createdAt)}</span>
-                  </div>
-                </div>
-                <p className="mt-2 text-sm whitespace-pre-wrap text-navy">{msg.body}</p>
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-muted-foreground">
+                  {ticket.reference} · {ticket.companyName}
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-navy">{ticket.subject}</h2>
               </div>
-            ))}
-          </div>
+              <Badge
+                variant="outline"
+                className={`px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(ticket.status)}`}
+              >
+                {ticket.status.replace(/_/g, " ")}
+              </Badge>
+            </div>
+          </CardContent>
+        </Card>
 
-          <form onSubmit={handleReply} className="space-y-3 border-t border-border pt-4">
-            <label className="block text-sm font-semibold text-navy">
-              Add reply
-              <textarea
-                rows={3}
-                required
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder="Write a message on this ticket"
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            {isStaff ? (
-              <label className="flex items-center gap-2 text-sm text-navy">
-                <input
-                  type="checkbox"
-                  checked={isInternal}
-                  onChange={(e) => setIsInternal(e.target.checked)}
-                />
-                Record as internal staff-only note (hidden from customers)
-              </label>
-            ) : null}
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-6">
+            <h3 className="text-base font-bold text-navy">Conversation history</h3>
+            <div className="flex flex-col gap-3">
+              {ticket.messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`rounded-lg border p-4 ${
+                    msg.isInternal ? "border-amber-200 bg-amber-50" : "border-border bg-surface"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="font-bold text-navy">{msg.authorName}</span>
+                    <div className="flex items-center gap-2">
+                      {msg.isInternal ? (
+                        <Badge className="bg-amber-200 text-amber-950">Internal note</Badge>
+                      ) : null}
+                      <span>{formatDateTime(msg.createdAt)}</span>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-sm whitespace-pre-wrap text-navy">{msg.body}</p>
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={replyForm.handleSubmit(handleReply)}
+              className="flex flex-col gap-3 border-t border-border pt-4"
             >
-              <MessageSquare className="h-4 w-4" aria-hidden="true" />
-              Post message
-            </button>
-          </form>
-        </section>
+              <FormTextareaField
+                control={replyForm.control}
+                name="body"
+                rows={3}
+                label="Add reply"
+                required
+                placeholder="Write a message on this ticket"
+                labelClassName="text-sm font-semibold text-navy"
+                className="bg-surface"
+              />
+              {isStaff ? (
+                <FormCheckboxField
+                  control={replyForm.control}
+                  name="isInternal"
+                  label="Record as internal staff-only note (hidden from customers)"
+                />
+              ) : null}
+              <div>
+                <Button
+                  type="submit"
+                  disabled={busy}
+                  className="h-11 gap-2 px-5 text-sm font-semibold text-navy-deep"
+                >
+                  <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                  Post message
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       </div>
 
-      <aside aria-label="Ticket workflow actions" className="space-y-4">
-        <div className="rounded-xl border border-border bg-white p-5">
-          <h3 className="text-sm font-bold tracking-wide text-navy uppercase">Ticket details</h3>
-          <dl className="mt-3 space-y-2 text-sm">
-            <div>
-              <dt className="text-xs text-muted-foreground">Created by</dt>
-              <dd className="font-semibold text-navy">{ticket.createdByName}</dd>
-            </div>
-            {ticket.shipmentId ? (
+      <aside aria-label="Ticket workflow actions" className="flex flex-col gap-4">
+        <Card>
+          <CardContent className="p-5">
+            <h3 className="text-sm font-bold tracking-wide text-navy uppercase">Ticket details</h3>
+            <dl className="mt-3 flex flex-col gap-2 text-sm">
               <div>
-                <dt className="text-xs text-muted-foreground">Shipment</dt>
-                <dd className="font-semibold text-navy">
-                  <Link href={`${base}/shipments/${ticket.shipmentId}`} className="underline">
-                    {ticket.shipmentReference ?? ticket.shipmentId}
-                  </Link>
-                </dd>
+                <dt className="text-xs text-muted-foreground">Created by</dt>
+                <dd className="font-semibold text-navy">{ticket.createdByName}</dd>
               </div>
-            ) : null}
-          </dl>
-        </div>
+              {ticket.shipmentId ? (
+                <div>
+                  <dt className="text-xs text-muted-foreground">Shipment</dt>
+                  <dd className="font-semibold text-navy">
+                    <Link href={`${base}/shipments/${ticket.shipmentId}`} className="underline">
+                      {ticket.shipmentReference ?? ticket.shipmentId}
+                    </Link>
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </CardContent>
+        </Card>
 
         {isStaff ? (
-          <form
-            onSubmit={handleStatusUpdate}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Update ticket status</h3>
-            <label className="block text-sm font-semibold text-navy">
-              Status
-              <select
-                value={nextStatus}
-                onChange={(e) => setNextStatus(e.target.value as SupportTicketStatus)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={statusForm.handleSubmit(handleStatusUpdate)}
+                className="flex flex-col gap-3"
               >
-                {SUPPORT_TICKET_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s.replace(/_/g, " ")}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-navy px-4 text-sm font-semibold text-white"
-            >
-              Save status
-            </button>
-          </form>
+                <h3 className="text-base font-bold text-navy">Update ticket status</h3>
+                <FormSelectField
+                  control={statusForm.control}
+                  name="status"
+                  label="Status"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={SUPPORT_TICKET_STATUSES.map((s) => ({
+                    value: s,
+                    label: s.replace(/_/g, " "),
+                  }))}
+                />
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={busy}
+                  className="h-11 w-full text-sm font-semibold"
+                >
+                  Save status
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
       </aside>
     </div>
   )
 }
+
+const createClaimFormSchema = z.object({
+  companyId: z.string(),
+  shipmentId: z.string().min(1, "Select a shipment."),
+  claimType: z.enum(CLAIM_TYPES),
+  claimedLossMajor: z.string().min(1, "Enter claimed loss amount."),
+  subject: z.string().trim().min(3, "Enter a claim subject.").max(200),
+  description: z.string().trim().min(5, "Describe the claim.").max(2000),
+})
+
+const lossPolicyFormSchema = z.object({
+  companySharePercent: z
+    .number()
+    .gt(0, "Company share percentage must be between 0 and 100.")
+    .lt(100, "Company share percentage must be under 100."),
+  termsSummary: z.string().trim().min(5, "Enter policy terms summary.").max(1000),
+})
 
 export function ClaimsDirectoryView({
   portal,
@@ -486,37 +553,63 @@ export function ClaimsDirectoryView({
   const keyRef = useRef<string | null>(null)
 
   const [policy, setPolicy] = useState(initialPolicy)
-  const [policyPercent, setPolicyPercent] = useState(
-    initialPolicy ? String(initialPolicy.companySharePercent) : "20",
-  )
-  const [policyTerms, setPolicyTerms] = useState(initialPolicy?.termsSummary ?? "")
-
-  const [companyId, setCompanyId] = useState(companies[0]?.id ?? "")
-  const [shipmentId, setShipmentId] = useState(shipments[0]?.id ?? "")
-  const [claimType, setClaimType] = useState<ClaimType>("damaged_cargo")
-  const [subject, setSubject] = useState("")
-  const [description, setDescription] = useState("")
-  const [claimedLossMajor, setClaimedLossMajor] = useState("1000.00")
-
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  const filteredShipments = companyId
-    ? shipments.filter((s) => s.companyId === companyId)
+  const claimForm = useForm<
+    z.input<typeof createClaimFormSchema>,
+    unknown,
+    z.output<typeof createClaimFormSchema>
+  >({
+    resolver: zodResolver(createClaimFormSchema),
+    defaultValues: {
+      companyId: companies[0]?.id ?? "",
+      shipmentId: shipments[0]?.id ?? "",
+      claimType: "damaged_cargo",
+      claimedLossMajor: "1000.00",
+      subject: "",
+      description: "",
+    },
+  })
+
+  const policyForm = useForm<
+    z.input<typeof lossPolicyFormSchema>,
+    unknown,
+    z.output<typeof lossPolicyFormSchema>
+  >({
+    resolver: zodResolver(lossPolicyFormSchema),
+    defaultValues: {
+      companySharePercent: initialPolicy ? initialPolicy.companySharePercent : 20,
+      termsSummary: initialPolicy?.termsSummary ?? "",
+    },
+  })
+
+  const watchedCompanyId = useWatch({ control: claimForm.control, name: "companyId" }) ?? ""
+  const prevCompanyRef = useRef(watchedCompanyId)
+
+  useEffect(() => {
+    if (prevCompanyRef.current !== watchedCompanyId) {
+      prevCompanyRef.current = watchedCompanyId
+      const firstShip = shipments.find((s) => s.companyId === watchedCompanyId)
+      claimForm.setValue("shipmentId", firstShip?.id ?? "")
+    }
+  }, [watchedCompanyId, shipments, claimForm])
+
+  const filteredShipments = watchedCompanyId
+    ? shipments.filter((s) => s.companyId === watchedCompanyId)
     : shipments
 
-  async function handleSavePolicy(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const busy = claimForm.formState.isSubmitting || policyForm.formState.isSubmitting
+
+  async function handleSavePolicy(values: z.output<typeof lossPolicyFormSchema>) {
     setError(null)
     setMessage(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<LossPolicyView>("/loss-policies", {
         method: "POST",
         body: JSON.stringify({
-          companySharePercent: Number(policyPercent),
-          termsSummary: policyTerms.trim(),
+          companySharePercent: values.companySharePercent,
+          termsSummary: values.termsSummary.trim(),
         }),
       })
       setPolicy(updated)
@@ -524,16 +617,13 @@ export function ClaimsDirectoryView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to publish loss policy.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleCreateClaim(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleCreateClaim(values: z.output<typeof createClaimFormSchema>) {
     setError(null)
     setMessage(null)
-    const claimedLossMinor = parseMajorToMinor(claimedLossMajor, "USD")
+    const claimedLossMinor = parseMajorToMinor(values.claimedLossMajor, "USD")
     if (!Number.isInteger(claimedLossMinor) || claimedLossMinor < 0) {
       setError("Enter a valid claimed loss amount.")
       return
@@ -541,17 +631,16 @@ export function ClaimsDirectoryView({
     if (!keyRef.current) {
       keyRef.current = generateIdempotencyKey("claim-create")
     }
-    setBusy(true)
     try {
       const created = await webApiFetch<ClaimView>("/claims", {
         method: "POST",
         headers: { "Idempotency-Key": keyRef.current },
         body: JSON.stringify({
-          ...(companyId ? { companyId } : {}),
-          shipmentId,
-          claimType,
-          subject: subject.trim(),
-          description: description.trim(),
+          ...(values.companyId ? { companyId: values.companyId } : {}),
+          shipmentId: values.shipmentId,
+          claimType: values.claimType,
+          subject: values.subject.trim(),
+          description: values.description.trim(),
           claimedLossMinor,
           currency: "USD",
         }),
@@ -561,70 +650,76 @@ export function ClaimsDirectoryView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to submit claim.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      <div className="space-y-6">
-        <section
-          className={`rounded-xl border p-5 ${
-            policy ? "border-border bg-white" : "border-amber-200 bg-amber-50"
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-navy">Active cargo loss-sharing policy</h2>
-            {policy ? (
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-0.5 text-xs font-semibold text-emerald-900">
-                v{policy.version} · {policy.companySharePercent}% company share
-              </span>
-            ) : (
-              <span className="rounded-full border border-red-200 bg-red-50 px-3 py-0.5 text-xs font-semibold text-red-900">
-                Unconfigured — claim payout approvals blocked
-              </span>
-            )}
-          </div>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {policy
-              ? policy.termsSummary
-              : "Finance or configuration administration must publish a non-zero loss-sharing percentage strictly between 0% and 100% before claim payouts can be assessed or approved."}
-          </p>
-        </section>
+      <div className="flex flex-col gap-6">
+        <Card className={policy ? "border-border bg-white" : "border-amber-200 bg-amber-50"}>
+          <CardContent className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-navy">Active cargo loss-sharing policy</h2>
+              {policy ? (
+                <Badge
+                  variant="outline"
+                  className="border-emerald-200 bg-emerald-50 px-3 py-0.5 text-xs font-semibold text-emerald-900"
+                >
+                  v{policy.version} · {policy.companySharePercent}% company share
+                </Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="border-red-200 bg-red-50 px-3 py-0.5 text-xs font-semibold text-red-900"
+                >
+                  Unconfigured — claim payout approvals blocked
+                </Badge>
+              )}
+            </div>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {policy
+                ? policy.termsSummary
+                : "Finance or configuration administration must publish a non-zero loss-sharing percentage strictly between 0% and 100% before claim payouts can be assessed or approved."}
+            </p>
+          </CardContent>
+        </Card>
 
         {initialClaims.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border bg-white p-8 text-center">
-            <ShieldAlert className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-            <h2 className="mt-3 text-base font-bold text-navy">No claims filed</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Shipment loss and delay claims appear here with intake eligibility and two-person
-              finance assessment tracking.
-            </p>
-          </div>
+          <Card className="border-dashed">
+            <CardContent className="p-8 text-center">
+              <ShieldAlert className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+              <h2 className="mt-3 text-base font-bold text-navy">No claims filed</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Shipment loss and delay claims appear here with intake eligibility and two-person
+                finance assessment tracking.
+              </p>
+            </CardContent>
+          </Card>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-white">
+          <Card className="overflow-hidden">
             <div className="divide-y divide-border">
               {initialClaims.map((claim) => (
                 <div
                   key={claim.id}
                   className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="space-y-1">
+                  <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-navy">
                         {claim.reference}
                       </span>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusBadgeClass(claim.status)}`}
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold capitalize ${statusBadgeClass(claim.status)}`}
                       >
                         {claim.status.replace(/_/g, " ")}
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusBadgeClass(claim.intakeEligibility)}`}
+                      </Badge>
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold capitalize ${statusBadgeClass(claim.intakeEligibility)}`}
                       >
                         {claim.intakeEligibility.replace(/_/g, " ")}
-                      </span>
+                      </Badge>
                     </div>
                     <h2 className="text-base font-bold text-navy">
                       <Link href={`${base}/claims/${claim.id}`} className="hover:underline">
@@ -648,11 +743,11 @@ export function ClaimsDirectoryView({
                 </div>
               ))}
             </div>
-          </div>
+          </Card>
         )}
       </div>
 
-      <aside aria-label="Claims and policy actions" className="space-y-6">
+      <aside aria-label="Claims and policy actions" className="flex flex-col gap-6">
         {error ? (
           <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
             {error}
@@ -664,146 +759,153 @@ export function ClaimsDirectoryView({
           </div>
         ) : null}
 
-        <form
-          onSubmit={handleCreateClaim}
-          className="space-y-4 rounded-xl border border-border bg-white p-5"
-        >
-          <h3 className="text-base font-bold text-navy">Submit cargo claim</h3>
-          <label className="block text-sm font-semibold text-navy">
-            Company
-            <select
-              value={companyId}
-              onChange={(e) => {
-                setCompanyId(e.target.value)
-                const firstShip = shipments.find((s) => s.companyId === e.target.value)
-                setShipmentId(firstShip?.id ?? "")
-              }}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+        <Card>
+          <CardContent className="p-5">
+            <form
+              onSubmit={(event) => void claimForm.handleSubmit(handleCreateClaim)(event)}
+              className="flex flex-col gap-4"
             >
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Shipment
-            <select
-              required
-              value={shipmentId}
-              onChange={(e) => setShipmentId(e.target.value)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              <option value="">Select shipment</option>
-              {filteredShipments.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.reference}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Claim type
-            <select
-              value={claimType}
-              onChange={(e) => setClaimType(e.target.value as ClaimType)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              {CLAIM_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t.replace(/_/g, " ")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Claimed loss (USD)
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              required
-              value={claimedLossMajor}
-              onChange={(e) => setClaimedLossMajor(e.target.value)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            />
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Subject
-            <input
-              type="text"
-              required
-              minLength={3}
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Carton water damage at delivery"
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            />
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Description
-            <textarea
-              rows={3}
-              required
-              minLength={5}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={busy || filteredShipments.length === 0}
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-          >
-            Submit claim
-          </button>
-        </form>
+              <h3 className="text-base font-bold text-navy">Submit cargo claim</h3>
+              <FormSelectField
+                control={claimForm.control}
+                name="companyId"
+                label="Company"
+                labelClassName="text-sm font-semibold text-navy"
+                className="h-11 bg-surface"
+                options={companies.map((c) => ({ value: c.id, label: c.name }))}
+              />
+              <FormSelectField
+                control={claimForm.control}
+                name="shipmentId"
+                label="Shipment"
+                required
+                labelClassName="text-sm font-semibold text-navy"
+                className="h-11 bg-surface"
+                options={[
+                  { value: "", label: "Select shipment" },
+                  ...filteredShipments.map((s) => ({ value: s.id, label: s.reference })),
+                ]}
+              />
+              <FormSelectField
+                control={claimForm.control}
+                name="claimType"
+                label="Claim type"
+                labelClassName="text-sm font-semibold text-navy"
+                className="h-11 bg-surface"
+                options={CLAIM_TYPES.map((t) => ({
+                  value: t,
+                  label: t.replace(/_/g, " "),
+                }))}
+              />
+              <FormTextField
+                control={claimForm.control}
+                name="claimedLossMajor"
+                type="number"
+                step="0.01"
+                min="0"
+                valueAsNumber={false}
+                label="Claimed loss (USD)"
+                required
+                labelClassName="text-sm font-semibold text-navy"
+                className="h-11 bg-surface"
+              />
+              <FormTextField
+                control={claimForm.control}
+                name="subject"
+                label="Subject"
+                required
+                placeholder="Carton water damage at delivery"
+                labelClassName="text-sm font-semibold text-navy"
+                className="h-11 bg-surface"
+              />
+              <FormTextareaField
+                control={claimForm.control}
+                name="description"
+                rows={3}
+                label="Description"
+                required
+                labelClassName="text-sm font-semibold text-navy"
+                className="bg-surface"
+              />
+              <Button
+                type="submit"
+                disabled={busy || filteredShipments.length === 0}
+                className="h-11 w-full text-sm font-semibold text-navy-deep"
+              >
+                Submit claim
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
         {canConfigurePolicy ? (
-          <form
-            onSubmit={handleSavePolicy}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Configure active loss-sharing policy</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Company share percentage (1–99)
-              <input
-                type="number"
-                step="0.5"
-                min="0.01"
-                max="99.99"
-                required
-                value={policyPercent}
-                onChange={(e) => setPolicyPercent(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Policy terms summary
-              <textarea
-                rows={3}
-                required
-                minLength={5}
-                value={policyTerms}
-                onChange={(e) => setPolicyTerms(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-surface p-2 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-navy px-4 text-sm font-semibold text-white"
-            >
-              Publish policy version
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={policyForm.handleSubmit(handleSavePolicy)}
+                className="flex flex-col gap-3"
+              >
+                <h3 className="text-sm font-bold text-navy">
+                  Configure active loss-sharing policy
+                </h3>
+                <FormTextField
+                  control={policyForm.control}
+                  name="companySharePercent"
+                  type="number"
+                  step="0.5"
+                  min="0.01"
+                  max="99.99"
+                  label="Company share percentage (1–99)"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextareaField
+                  control={policyForm.control}
+                  name="termsSummary"
+                  rows={3}
+                  label="Policy terms summary"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="bg-surface p-2"
+                />
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={busy}
+                  className="h-11 w-full text-sm font-semibold"
+                >
+                  Publish policy version
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
       </aside>
     </div>
   )
 }
+
+const claimMessageFormSchema = z.object({
+  body: z.string().trim().min(1, "Enter a message.").max(2000),
+  isInternal: z.boolean(),
+})
+
+const claimOpsFormSchema = z.object({
+  status: z.enum(["under_review", "more_info_needed"]),
+  note: z.string().trim().min(2, "Enter a review note.").max(1000),
+})
+
+const claimAssessmentFormSchema = z.object({
+  claimedLossMajor: z.string().min(1),
+  recoveryMajor: z.string().min(1),
+  assessmentReason: z.string().trim().min(3, "Enter assessment rationale.").max(1000),
+})
+
+const claimSettleFormSchema = z.object({
+  settlementReference: z.string().trim().min(2, "Enter settlement reference.").max(120),
+  settledMajor: z.string().min(1, "Enter settled amount."),
+})
 
 export function ClaimDetailView({
   portal,
@@ -821,57 +923,87 @@ export function ClaimDetailView({
   const router = useRouter()
   const base = `/${portal}`
   const [claim, setClaim] = useState(initialClaim)
-  const [busy, setBusy] = useState(false)
+  const [decisionBusy, setDecisionBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
-
-  const [msgBody, setMsgBody] = useState("")
-  const [isInternal, setIsInternal] = useState(false)
-
-  const [opsStatus, setOpsStatus] = useState<"under_review" | "more_info_needed">("under_review")
-  const [opsNote, setOpsNote] = useState("")
-
-  const [claimedLossMajor, setClaimedLossMajor] = useState(
-    minorToMajorInput(initialClaim.currency, initialClaim.claimedLossMinor),
-  )
-  const [recoveryMajor, setRecoveryMajor] = useState(minorToMajorInput(initialClaim.currency, 0))
-  const [assessmentReason, setAssessmentReason] = useState("")
-
   const [decisionReason, setDecisionReason] = useState("")
-  const [settlementRef, setSettlementRef] = useState("")
-  const [settledMajor, setSettledMajor] = useState(
-    minorToMajorInput(initialClaim.currency, initialClaim.calculatedCompanyShareMinor ?? 0),
-  )
+
+  const messageForm = useForm<
+    z.input<typeof claimMessageFormSchema>,
+    unknown,
+    z.output<typeof claimMessageFormSchema>
+  >({
+    resolver: zodResolver(claimMessageFormSchema),
+    defaultValues: { body: "", isInternal: false },
+  })
+
+  const opsForm = useForm<
+    z.input<typeof claimOpsFormSchema>,
+    unknown,
+    z.output<typeof claimOpsFormSchema>
+  >({
+    resolver: zodResolver(claimOpsFormSchema),
+    defaultValues: { status: "under_review", note: "" },
+  })
+
+  const assessmentForm = useForm<
+    z.input<typeof claimAssessmentFormSchema>,
+    unknown,
+    z.output<typeof claimAssessmentFormSchema>
+  >({
+    resolver: zodResolver(claimAssessmentFormSchema),
+    defaultValues: {
+      claimedLossMajor: minorToMajorInput(initialClaim.currency, initialClaim.claimedLossMinor),
+      recoveryMajor: minorToMajorInput(initialClaim.currency, 0),
+      assessmentReason: "",
+    },
+  })
+
+  const settleForm = useForm<
+    z.input<typeof claimSettleFormSchema>,
+    unknown,
+    z.output<typeof claimSettleFormSchema>
+  >({
+    resolver: zodResolver(claimSettleFormSchema),
+    defaultValues: {
+      settlementReference: "",
+      settledMajor: minorToMajorInput(
+        initialClaim.currency,
+        initialClaim.calculatedCompanyShareMinor ?? 0,
+      ),
+    },
+  })
 
   const selfApprovalBlocked = claim.assessedById !== null && claim.assessedById === currentUserId
+  const busy =
+    decisionBusy ||
+    messageForm.formState.isSubmitting ||
+    opsForm.formState.isSubmitting ||
+    assessmentForm.formState.isSubmitting ||
+    settleForm.formState.isSubmitting
 
-  async function handleAddMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleAddMessage(values: z.output<typeof claimMessageFormSchema>) {
     setError(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<ClaimView>(`/claims/${claim.id}/messages`, {
         method: "POST",
         body: JSON.stringify({
-          body: msgBody.trim(),
-          isInternal: isStaff ? isInternal : false,
+          body: values.body.trim(),
+          isInternal: isStaff ? values.isInternal : false,
         }),
       })
       setClaim(updated)
-      setMsgBody("")
-      setIsInternal(false)
+      messageForm.reset({ body: "", isInternal: false })
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to add claim message.")
-    } finally {
-      setBusy(false)
     }
   }
 
   async function runDecision(payload: Record<string, unknown>, successText: string) {
     setError(null)
     setMessage(null)
-    setBusy(true)
+    setDecisionBusy(true)
     try {
       const updated = await webApiFetch<ClaimView>(`/claims/${claim.id}/decision`, {
         method: "POST",
@@ -880,20 +1012,23 @@ export function ClaimDetailView({
       })
       setClaim(updated)
       if (updated.calculatedCompanyShareMinor !== null) {
-        setSettledMajor(minorToMajorInput(updated.currency, updated.calculatedCompanyShareMinor))
+        settleForm.setValue(
+          "settledMajor",
+          minorToMajorInput(updated.currency, updated.calculatedCompanyShareMinor),
+        )
       }
       setMessage(successText)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Claim action failed.")
     } finally {
-      setBusy(false)
+      setDecisionBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      <div className="space-y-6">
+      <div className="flex flex-col gap-6">
         {error ? (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -907,371 +1042,402 @@ export function ClaimDetailView({
           </div>
         ) : null}
 
-        <section className="rounded-xl border border-border bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-mono text-xs font-semibold text-muted-foreground">
-                {claim.reference} · {claim.companyName}
-              </p>
-              <h2 className="mt-1 text-xl font-bold text-navy">{claim.subject}</h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(claim.intakeEligibility)}`}
-              >
-                Intake: {claim.intakeEligibility.replace(/_/g, " ")}
-              </span>
-              <span
-                className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(claim.status)}`}
-              >
-                {claim.status.replace(/_/g, " ")}
-              </span>
-            </div>
-          </div>
-
-          <p className="mt-4 text-sm text-navy">{claim.description}</p>
-
-          <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-4">
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Claimed loss
-              </dt>
-              <dd className="mt-1 font-bold text-navy">
-                {formatMoney(claim.currency, claim.claimedLossMinor)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Eligible net loss
-              </dt>
-              <dd className="mt-1 font-semibold text-navy">
-                {claim.eligibleNetLossMinor !== null
-                  ? formatMoney(claim.currency, claim.eligibleNetLossMinor)
-                  : "Not assessed"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Policy share
-              </dt>
-              <dd className="mt-1 font-semibold text-navy">
-                {claim.policyPercentage !== null ? `${claim.policyPercentage}%` : "Pending"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Company share
-              </dt>
-              <dd className="mt-1 font-bold text-navy">
-                {claim.calculatedCompanyShareMinor !== null
-                  ? formatMoney(claim.currency, claim.calculatedCompanyShareMinor)
-                  : "Pending"}
-              </dd>
-            </div>
-          </dl>
-
-          {claim.assessmentReason || claim.decisionReason ? (
-            <div className="mt-4 space-y-1 rounded-lg border border-border bg-surface p-3 text-xs text-navy">
-              {claim.assessmentReason ? (
-                <p>
-                  <strong>Finance assessment:</strong> {claim.assessmentReason}
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-muted-foreground">
+                  {claim.reference} · {claim.companyName}
                 </p>
-              ) : null}
-              {claim.decisionReason ? (
-                <p>
-                  <strong>Lead decision:</strong> {claim.decisionReason}
-                </p>
-              ) : null}
-              {claim.settlementReference ? (
-                <p>
-                  <strong>Settlement ref:</strong> {claim.settlementReference} (
-                  {formatMoney(claim.currency, claim.settledMinor ?? 0)})
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-white p-6">
-          <h3 className="text-base font-bold text-navy">Claim communication log</h3>
-          <div className="space-y-3">
-            {claim.messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`rounded-lg border p-4 ${
-                  msg.isInternal ? "border-amber-200 bg-amber-50" : "border-border bg-surface"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span className="font-bold text-navy">{msg.authorName}</span>
-                  <span>
-                    {msg.isInternal ? "Internal note · " : ""}
-                    {formatDateTime(msg.createdAt)}
-                  </span>
-                </div>
-                <p className="mt-2 text-sm whitespace-pre-wrap text-navy">{msg.body}</p>
+                <h2 className="mt-1 text-xl font-bold text-navy">{claim.subject}</h2>
               </div>
-            ))}
-          </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant="outline"
+                  className={`px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(claim.intakeEligibility)}`}
+                >
+                  Intake: {claim.intakeEligibility.replace(/_/g, " ")}
+                </Badge>
+                <Badge
+                  variant="outline"
+                  className={`px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(claim.status)}`}
+                >
+                  {claim.status.replace(/_/g, " ")}
+                </Badge>
+              </div>
+            </div>
 
-          <form onSubmit={handleAddMessage} className="space-y-3 border-t border-border pt-4">
-            <label className="block text-sm font-semibold text-navy">
-              Post update or evidence note
-              <textarea
-                rows={3}
-                required
-                value={msgBody}
-                onChange={(e) => setMsgBody(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            {isStaff ? (
-              <label className="flex items-center gap-2 text-sm text-navy">
-                <input
-                  type="checkbox"
-                  checked={isInternal}
-                  onChange={(e) => setIsInternal(e.target.checked)}
-                />
-                Internal staff note (hidden from customers)
-              </label>
+            <p className="mt-4 text-sm text-navy">{claim.description}</p>
+
+            <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-4">
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Claimed loss
+                </dt>
+                <dd className="mt-1 font-bold text-navy">
+                  {formatMoney(claim.currency, claim.claimedLossMinor)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Eligible net loss
+                </dt>
+                <dd className="mt-1 font-semibold text-navy">
+                  {claim.eligibleNetLossMinor !== null
+                    ? formatMoney(claim.currency, claim.eligibleNetLossMinor)
+                    : "Not assessed"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Policy share
+                </dt>
+                <dd className="mt-1 font-semibold text-navy">
+                  {claim.policyPercentage !== null ? `${claim.policyPercentage}%` : "Pending"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Company share
+                </dt>
+                <dd className="mt-1 font-bold text-navy">
+                  {claim.calculatedCompanyShareMinor !== null
+                    ? formatMoney(claim.currency, claim.calculatedCompanyShareMinor)
+                    : "Pending"}
+                </dd>
+              </div>
+            </dl>
+
+            {claim.assessmentReason || claim.decisionReason ? (
+              <div className="mt-4 flex flex-col gap-1 rounded-lg border border-border bg-surface p-3 text-xs text-navy">
+                {claim.assessmentReason ? (
+                  <p>
+                    <strong>Finance assessment:</strong> {claim.assessmentReason}
+                  </p>
+                ) : null}
+                {claim.decisionReason ? (
+                  <p>
+                    <strong>Lead decision:</strong> {claim.decisionReason}
+                  </p>
+                ) : null}
+                {claim.settlementReference ? (
+                  <p>
+                    <strong>Settlement ref:</strong> {claim.settlementReference} (
+                    {formatMoney(claim.currency, claim.settledMinor ?? 0)})
+                  </p>
+                ) : null}
+              </div>
             ) : null}
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 items-center rounded-lg bg-navy px-5 text-sm font-semibold text-white"
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-6">
+            <h3 className="text-base font-bold text-navy">Claim communication log</h3>
+            <div className="flex flex-col gap-3">
+              {claim.messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`rounded-lg border p-4 ${
+                    msg.isInternal ? "border-amber-200 bg-amber-50" : "border-border bg-surface"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="font-bold text-navy">{msg.authorName}</span>
+                    <span>
+                      {msg.isInternal ? "Internal note · " : ""}
+                      {formatDateTime(msg.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm whitespace-pre-wrap text-navy">{msg.body}</p>
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={messageForm.handleSubmit(handleAddMessage)}
+              className="flex flex-col gap-3 border-t border-border pt-4"
             >
-              Post claim message
-            </button>
-          </form>
-        </section>
+              <FormTextareaField
+                control={messageForm.control}
+                name="body"
+                rows={3}
+                label="Post update or evidence note"
+                required
+                labelClassName="text-sm font-semibold text-navy"
+                className="bg-surface"
+              />
+              {isStaff ? (
+                <FormCheckboxField
+                  control={messageForm.control}
+                  name="isInternal"
+                  label="Internal staff note (hidden from customers)"
+                />
+              ) : null}
+              <div>
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={busy}
+                  className="h-11 px-5 text-sm font-semibold"
+                >
+                  Post claim message
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       </div>
 
-      <aside aria-label="Claim workflow actions" className="space-y-6">
-        <div className="rounded-xl border border-border bg-white p-5 text-sm">
-          <h3 className="text-sm font-bold tracking-wide text-navy uppercase">Linked shipment</h3>
-          <p className="mt-2">
-            <Link
-              href={`${base}/shipments/${claim.shipmentId}`}
-              className="font-semibold underline"
-            >
-              {claim.shipmentReference}
-            </Link>
-          </p>
-        </div>
+      <aside aria-label="Claim workflow actions" className="flex flex-col gap-6">
+        <Card>
+          <CardContent className="p-5 text-sm">
+            <h3 className="text-sm font-bold tracking-wide text-navy uppercase">Linked shipment</h3>
+            <p className="mt-2">
+              <Link
+                href={`${base}/shipments/${claim.shipmentId}`}
+                className="font-semibold underline"
+              >
+                {claim.shipmentReference}
+              </Link>
+            </p>
+          </CardContent>
+        </Card>
 
         {isStaff && !CLAIM_STATUSES.slice(-2).includes(claim.status as "declined" | "settled") ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void runDecision(
-                { action: "operational_review", status: opsStatus, note: opsNote.trim() },
-                "Updated claim operational review status.",
-              )
-            }}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Operational review</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Status
-              <select
-                value={opsStatus}
-                onChange={(e) =>
-                  setOpsStatus(e.target.value as "under_review" | "more_info_needed")
-                }
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={opsForm.handleSubmit((values) =>
+                  runDecision(
+                    {
+                      action: "operational_review",
+                      status: values.status,
+                      note: values.note.trim(),
+                    },
+                    "Updated claim operational review status.",
+                  ),
+                )}
+                className="flex flex-col gap-3"
               >
-                <option value="under_review">Under review</option>
-                <option value="more_info_needed">More info needed</option>
-              </select>
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Review note
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={opsNote}
-                onChange={(e) => setOpsNote(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-navy"
-            >
-              Save operational review
-            </button>
-          </form>
+                <h3 className="text-sm font-bold text-navy">Operational review</h3>
+                <FormSelectField
+                  control={opsForm.control}
+                  name="status"
+                  label="Status"
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                  options={[
+                    { value: "under_review", label: "Under review" },
+                    { value: "more_info_needed", label: "More info needed" },
+                  ]}
+                />
+                <FormTextField
+                  control={opsForm.control}
+                  name="note"
+                  label="Review note"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-11 w-full bg-surface text-sm font-semibold text-navy"
+                >
+                  Save operational review
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance &&
         claim.status !== "approved" &&
         claim.status !== "declined" &&
         claim.status !== "settled" ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void runDecision(
-                {
-                  action: "prepare_assessment",
-                  claimedLossMinor: parseMajorToMinor(claimedLossMajor, claim.currency),
-                  documentedRecoveryMinor: parseMajorToMinor(recoveryMajor, claim.currency),
-                  assessmentReason: assessmentReason.trim(),
-                },
-                "Prepared finance loss-share assessment for second-approver signoff.",
-              )
-            }}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Prepare loss-share assessment</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Claimed loss ({claim.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(claim.currency)}
-                min="0"
-                required
-                value={claimedLossMajor}
-                onChange={(e) => setClaimedLossMajor(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Documented recovery ({claim.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(claim.currency)}
-                min="0"
-                required
-                value={recoveryMajor}
-                onChange={(e) => setRecoveryMajor(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Assessment rationale
-              <textarea
-                rows={2}
-                required
-                minLength={3}
-                value={assessmentReason}
-                onChange={(e) => setAssessmentReason(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-surface p-2 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-navy px-4 text-sm font-semibold text-white"
-            >
-              Submit assessment
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={assessmentForm.handleSubmit((values) =>
+                  runDecision(
+                    {
+                      action: "prepare_assessment",
+                      claimedLossMinor: parseMajorToMinor(values.claimedLossMajor, claim.currency),
+                      documentedRecoveryMinor: parseMajorToMinor(
+                        values.recoveryMajor,
+                        claim.currency,
+                      ),
+                      assessmentReason: values.assessmentReason.trim(),
+                    },
+                    "Prepared finance loss-share assessment for second-approver signoff.",
+                  ),
+                )}
+                className="flex flex-col gap-3"
+              >
+                <h3 className="text-sm font-bold text-navy">Prepare loss-share assessment</h3>
+                <FormTextField
+                  control={assessmentForm.control}
+                  name="claimedLossMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(claim.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Claimed loss (${claim.currency})`}
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={assessmentForm.control}
+                  name="recoveryMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(claim.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Documented recovery (${claim.currency})`}
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextareaField
+                  control={assessmentForm.control}
+                  name="assessmentReason"
+                  rows={2}
+                  label="Assessment rationale"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="bg-surface p-2"
+                />
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={busy}
+                  className="h-11 w-full text-sm font-semibold"
+                >
+                  Submit assessment
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance && claim.status === "assessment_pending_approval" ? (
-          <div className="space-y-3 rounded-xl border border-border bg-white p-5">
-            <h3 className="text-sm font-bold text-navy">Two-person finance decision</h3>
-            {selfApprovalBlocked ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-                You prepared this assessment. A second finance user must approve it.
-              </p>
-            ) : null}
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Decision reason
-              <textarea
-                rows={2}
-                value={decisionReason}
-                onChange={(e) => setDecisionReason(e.target.value)}
-                placeholder="Verified intake and supporting evidence"
-                className="mt-1 w-full rounded-lg border border-border bg-surface p-2 text-sm font-normal text-navy"
-              />
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={busy || selfApprovalBlocked || decisionReason.trim().length < 3}
-                onClick={() =>
-                  void runDecision(
-                    { action: "approve", decisionReason: decisionReason.trim() },
-                    "Approved claim loss-share payout.",
-                  )
-                }
-                className="inline-flex h-11 items-center justify-center rounded-lg bg-primary px-3 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                Approve
-              </button>
-              <button
-                type="button"
-                disabled={busy || decisionReason.trim().length < 3}
-                onClick={() =>
-                  void runDecision(
-                    { action: "decline", decisionReason: decisionReason.trim() },
-                    "Declined claim.",
-                  )
-                }
-                className="inline-flex h-11 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-900 disabled:opacity-50"
-              >
-                Decline
-              </button>
-            </div>
-          </div>
+          <Card>
+            <CardContent className="flex flex-col gap-3 p-5">
+              <h3 className="text-sm font-bold text-navy">Two-person finance decision</h3>
+              {selfApprovalBlocked ? (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                  You prepared this assessment. A second finance user must approve it.
+                </p>
+              ) : null}
+              <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                Decision reason
+                <textarea
+                  rows={2}
+                  value={decisionReason}
+                  onChange={(e) => setDecisionReason(e.target.value)}
+                  placeholder="Verified intake and supporting evidence"
+                  className="mt-1 w-full rounded-lg border border-border bg-surface p-2 text-sm font-normal text-navy"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  disabled={busy || selfApprovalBlocked || decisionReason.trim().length < 3}
+                  onClick={() =>
+                    void runDecision(
+                      { action: "approve", decisionReason: decisionReason.trim() },
+                      "Approved claim loss-share payout.",
+                    )
+                  }
+                  className="h-11 text-sm font-semibold text-navy-deep"
+                >
+                  Approve
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || decisionReason.trim().length < 3}
+                  onClick={() =>
+                    void runDecision(
+                      { action: "decline", decisionReason: decisionReason.trim() },
+                      "Declined claim.",
+                    )
+                  }
+                  className="h-11 border-red-200 bg-red-50 text-sm font-semibold text-red-900 hover:bg-red-100"
+                >
+                  Decline
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance && claim.status === "approved" ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void runDecision(
-                {
-                  action: "settle",
-                  settlementReference: settlementRef.trim(),
-                  settledMinor: parseMajorToMinor(settledMajor, claim.currency),
-                },
-                "Settled approved claim.",
-              )
-            }}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Settle approved claim</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Settlement reference
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={settlementRef}
-                onChange={(e) => setSettlementRef(e.target.value)}
-                placeholder="CLM-PAY-1004"
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Settled amount ({claim.currency})
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                required
-                value={settledMajor}
-                onChange={(e) => setSettledMajor(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white"
-            >
-              Record claim settlement
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={settleForm.handleSubmit((values) =>
+                  runDecision(
+                    {
+                      action: "settle",
+                      settlementReference: values.settlementReference.trim(),
+                      settledMinor: parseMajorToMinor(values.settledMajor, claim.currency),
+                    },
+                    "Settled approved claim.",
+                  ),
+                )}
+                className="flex flex-col gap-3"
+              >
+                <h3 className="text-sm font-bold text-navy">Settle approved claim</h3>
+                <FormTextField
+                  control={settleForm.control}
+                  name="settlementReference"
+                  label="Settlement reference"
+                  required
+                  placeholder="CLM-PAY-1004"
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={settleForm.control}
+                  name="settledMajor"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Settled amount (${claim.currency})`}
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <Button
+                  type="submit"
+                  disabled={busy}
+                  className="h-11 w-full text-sm font-semibold text-navy-deep"
+                >
+                  Record claim settlement
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
       </aside>
     </div>
   )
 }
+
+const createDisputeFormSchema = z.object({
+  invoiceId: z.string().min(1, "Select an invoice."),
+  questionedMajor: z.string().min(1, "Enter questioned amount."),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Explain the disputed amount (at least 5 characters).")
+    .max(2000),
+})
 
 export function InvoiceDisputesDirectoryView({
   portal,
@@ -1288,18 +1454,30 @@ export function InvoiceDisputesDirectoryView({
   const base = `/${portal}`
   const keyRef = useRef<string | null>(null)
   const disputableInvoices = invoices.filter((i) => i.status !== "draft")
-  const [invoiceId, setInvoiceId] = useState(defaultInvoiceId ?? disputableInvoices[0]?.id ?? "")
-  const [questionedMajor, setQuestionedMajor] = useState("100.00")
-  const [reason, setReason] = useState("")
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof createDisputeFormSchema>,
+    unknown,
+    z.output<typeof createDisputeFormSchema>
+  >({
+    resolver: zodResolver(createDisputeFormSchema),
+    defaultValues: {
+      invoiceId: defaultInvoiceId ?? disputableInvoices[0]?.id ?? "",
+      questionedMajor: "100.00",
+      reason: "",
+    },
+  })
+
+  async function onSubmit(values: z.output<typeof createDisputeFormSchema>) {
     setError(null)
-    const selectedInvoice = disputableInvoices.find((inv) => inv.id === invoiceId)
+    const selectedInvoice = disputableInvoices.find((inv) => inv.id === values.invoiceId)
     const questionedAmountMinor = parseMajorToMinor(
-      questionedMajor,
+      values.questionedMajor,
       selectedInvoice?.currency ?? "USD",
     )
     if (!Number.isInteger(questionedAmountMinor) || questionedAmountMinor <= 0) {
@@ -1309,15 +1487,14 @@ export function InvoiceDisputesDirectoryView({
     if (!keyRef.current) {
       keyRef.current = generateIdempotencyKey("disp")
     }
-    setBusy(true)
     try {
       const created = await webApiFetch<InvoiceDisputeView>("/invoice-disputes", {
         method: "POST",
         headers: { "Idempotency-Key": keyRef.current },
         body: JSON.stringify({
-          invoiceId,
+          invoiceId: values.invoiceId,
           questionedAmountMinor,
-          reason: reason.trim(),
+          reason: values.reason.trim(),
         }),
       })
       keyRef.current = null
@@ -1325,38 +1502,39 @@ export function InvoiceDisputesDirectoryView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to submit invoice dispute.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      <div className="space-y-4">
+      <div className="flex flex-col gap-4">
         {initialDisputes.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border bg-white p-8 text-center">
-            <Scale className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-            <h2 className="mt-3 text-base font-bold text-navy">No invoice disputes</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Issued invoice charge questions and finance adjustment decisions appear here.
-            </p>
-          </div>
+          <Card className="border-dashed">
+            <CardContent className="p-8 text-center">
+              <Scale className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+              <h2 className="mt-3 text-base font-bold text-navy">No invoice disputes</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Issued invoice charge questions and finance adjustment decisions appear here.
+              </p>
+            </CardContent>
+          </Card>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-white">
+          <Card className="overflow-hidden">
             <div className="divide-y divide-border">
               {initialDisputes.map((d) => (
                 <div
                   key={d.id}
                   className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="space-y-1">
+                  <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-navy">{d.reference}</span>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusBadgeClass(d.status)}`}
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold capitalize ${statusBadgeClass(d.status)}`}
                       >
                         {d.status.replace(/_/g, " ")}
-                      </span>
+                      </Badge>
                     </div>
                     <h2 className="text-base font-bold text-navy">
                       <Link href={`${base}/invoice-disputes/${d.id}`} className="hover:underline">
@@ -1377,72 +1555,78 @@ export function InvoiceDisputesDirectoryView({
                 </div>
               ))}
             </div>
-          </div>
+          </Card>
         )}
       </div>
 
-      <aside
-        aria-label="Raise invoice dispute"
-        className="rounded-xl border border-border bg-white p-5"
-      >
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <h2 className="text-base font-bold text-navy">Raise an invoice dispute</h2>
-          {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
-              {error}
-            </div>
-          ) : null}
-          <label className="block text-sm font-semibold text-navy">
-            Issued invoice
-            <select
+      <Card aria-label="Raise invoice dispute" className="h-fit">
+        <CardContent className="p-5">
+          <form
+            onSubmit={(event) => void handleSubmit(onSubmit)(event)}
+            className="flex flex-col gap-4"
+          >
+            <h2 className="text-base font-bold text-navy">Raise an invoice dispute</h2>
+            {error ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+                {error}
+              </div>
+            ) : null}
+            <FormSelectField
+              control={control}
+              name="invoiceId"
+              label="Issued invoice"
               required
-              value={invoiceId}
-              onChange={(e) => setInvoiceId(e.target.value)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              <option value="">Select invoice</option>
-              {disputableInvoices.map((inv) => (
-                <option key={inv.id} value={inv.id}>
-                  {inv.invoiceNumber} ({formatMoney(inv.currency, inv.totalMinor)})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Questioned amount
-            <input
+              labelClassName="text-sm font-semibold text-navy"
+              className="h-11 bg-surface"
+              options={[
+                { value: "", label: "Select invoice" },
+                ...disputableInvoices.map((inv) => ({
+                  value: inv.id,
+                  label: `${inv.invoiceNumber} (${formatMoney(inv.currency, inv.totalMinor)})`,
+                })),
+              ]}
+            />
+            <FormTextField
+              control={control}
+              name="questionedMajor"
               type="number"
               step="0.01"
               min="0.01"
+              valueAsNumber={false}
+              label="Questioned amount"
               required
-              value={questionedMajor}
-              onChange={(e) => setQuestionedMajor(e.target.value)}
-              className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+              labelClassName="text-sm font-semibold text-navy"
+              className="h-11 bg-surface"
             />
-          </label>
-          <label className="block text-sm font-semibold text-navy">
-            Reason
-            <textarea
+            <FormTextareaField
+              control={control}
+              name="reason"
               rows={3}
+              label="Reason"
               required
-              minLength={5}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
+              labelClassName="text-sm font-semibold text-navy"
+              className="bg-surface"
             />
-          </label>
-          <button
-            type="submit"
-            disabled={busy || disputableInvoices.length === 0}
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white disabled:opacity-60"
-          >
-            Submit dispute
-          </button>
-        </form>
-      </aside>
+            <Button
+              type="submit"
+              disabled={isSubmitting || disputableInvoices.length === 0}
+              className="h-11 w-full text-sm font-semibold text-navy-deep"
+            >
+              Submit dispute
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   )
 }
+
+const disputeDecisionFormSchema = z.object({
+  status: z.enum(INVOICE_DISPUTE_STATUSES),
+  adjustmentMajor: z.string(),
+  decisionNote: z.string().trim().min(2, "Enter a decision note.").max(1000),
+  approveAdjustment: z.boolean(),
+})
 
 export function InvoiceDisputeDetailView({
   portal,
@@ -1456,53 +1640,69 @@ export function InvoiceDisputeDetailView({
   const router = useRouter()
   const base = `/${portal}`
   const [dispute, setDispute] = useState(initialDispute)
-  const [status, setStatus] = useState<InvoiceDisputeStatus>(initialDispute.status)
-  const [decisionNote, setDecisionNote] = useState(initialDispute.decisionNote ?? "")
-  const [adjustmentMajor, setAdjustmentMajor] = useState(
-    minorToMajorInput(initialDispute.currency, initialDispute.adjustmentMinor),
-  )
-  const [approveAdjustment, setApproveAdjustment] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const isFinalized = dispute.status === "resolved_adjusted" || dispute.status === "resolved_upheld"
 
-  async function handleDecision(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const {
+    control,
+    handleSubmit,
+    setValue,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof disputeDecisionFormSchema>,
+    unknown,
+    z.output<typeof disputeDecisionFormSchema>
+  >({
+    resolver: zodResolver(disputeDecisionFormSchema),
+    defaultValues: {
+      status: initialDispute.status,
+      adjustmentMajor: minorToMajorInput(initialDispute.currency, initialDispute.adjustmentMinor),
+      decisionNote: initialDispute.decisionNote ?? "",
+      approveAdjustment: false,
+    },
+  })
+
+  const watchedApproveAdjustment = useWatch({ control, name: "approveAdjustment" }) ?? false
+
+  useEffect(() => {
+    if (watchedApproveAdjustment) {
+      setValue("adjustmentMajor", minorToMajorInput(dispute.currency, dispute.adjustmentMinor))
+    }
+  }, [watchedApproveAdjustment, dispute.currency, dispute.adjustmentMinor, setValue])
+
+  async function handleDecision(values: z.output<typeof disputeDecisionFormSchema>) {
     setError(null)
     setMessage(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<InvoiceDisputeView>(
         `/invoice-disputes/${dispute.id}/decision`,
         {
           method: "POST",
           body: JSON.stringify({
-            status,
-            decisionNote: decisionNote.trim(),
-            ...(approveAdjustment
+            status: values.status,
+            decisionNote: values.decisionNote.trim(),
+            ...(values.approveAdjustment
               ? { adjustmentMinor: dispute.adjustmentMinor }
               : {
-                  adjustmentMinor: parseMajorToMinor(adjustmentMajor, dispute.currency) || 0,
+                  adjustmentMinor: parseMajorToMinor(values.adjustmentMajor, dispute.currency) || 0,
                 }),
-            approveAdjustment,
+            approveAdjustment: values.approveAdjustment,
           }),
         },
       )
       setDispute(updated)
-      setAdjustmentMajor(minorToMajorInput(updated.currency, updated.adjustmentMinor))
+      setValue("adjustmentMajor", minorToMajorInput(updated.currency, updated.adjustmentMinor))
       setMessage(`Updated dispute ${updated.reference} (${updated.status.replace(/_/g, " ")}).`)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to update dispute decision.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      <div className="space-y-6">
+      <div className="flex flex-col gap-6">
         {error ? (
           <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
             {error}
@@ -1514,135 +1714,131 @@ export function InvoiceDisputeDetailView({
           </div>
         ) : null}
 
-        <section className="rounded-xl border border-border bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-mono text-xs font-semibold text-muted-foreground">
-                {dispute.reference} · {dispute.companyName}
-              </p>
-              <h2 className="mt-1 text-xl font-bold text-navy">
-                Dispute on invoice {dispute.invoiceNumber}
-              </h2>
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-muted-foreground">
+                  {dispute.reference} · {dispute.companyName}
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-navy">
+                  Dispute on invoice {dispute.invoiceNumber}
+                </h2>
+              </div>
+              <Badge
+                variant="outline"
+                className={`px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(dispute.status)}`}
+              >
+                {dispute.status.replace(/_/g, " ")}
+              </Badge>
             </div>
-            <span
-              className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(dispute.status)}`}
-            >
-              {dispute.status.replace(/_/g, " ")}
-            </span>
-          </div>
 
-          <p className="mt-4 text-sm text-navy">{dispute.reason}</p>
+            <p className="mt-4 text-sm text-navy">{dispute.reason}</p>
 
-          <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-3">
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Questioned amount
-              </dt>
-              <dd className="mt-1 font-bold text-navy">
-                {formatMoney(dispute.currency, dispute.questionedAmountMinor)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Credit adjustment
-              </dt>
-              <dd className="mt-1 font-semibold text-navy">
-                {formatMoney(dispute.currency, dispute.adjustmentMinor)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Invoice link
-              </dt>
-              <dd className="mt-1 font-semibold text-navy">
-                <Link href={`${base}/invoices/${dispute.invoiceId}`} className="underline">
-                  {dispute.invoiceNumber}
-                </Link>
-              </dd>
-            </div>
-          </dl>
+            <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Questioned amount
+                </dt>
+                <dd className="mt-1 font-bold text-navy">
+                  {formatMoney(dispute.currency, dispute.questionedAmountMinor)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Credit adjustment
+                </dt>
+                <dd className="mt-1 font-semibold text-navy">
+                  {formatMoney(dispute.currency, dispute.adjustmentMinor)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Invoice link
+                </dt>
+                <dd className="mt-1 font-semibold text-navy">
+                  <Link href={`${base}/invoices/${dispute.invoiceId}`} className="underline">
+                    {dispute.invoiceNumber}
+                  </Link>
+                </dd>
+              </div>
+            </dl>
 
-          {dispute.decisionNote ? (
-            <div className="mt-4 rounded-lg border border-border bg-surface p-3 text-sm text-navy">
-              <strong>Finance decision note:</strong> {dispute.decisionNote}
-            </div>
-          ) : null}
-        </section>
+            {dispute.decisionNote ? (
+              <div className="mt-4 rounded-lg border border-border bg-surface p-3 text-sm text-navy">
+                <strong>Finance decision note:</strong> {dispute.decisionNote}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
       </div>
 
-      <aside aria-label="Invoice dispute actions" className="space-y-4">
+      <aside aria-label="Invoice dispute actions" className="flex flex-col gap-4">
         {canManageFinance && !isFinalized ? (
-          <form
-            onSubmit={handleDecision}
-            className="space-y-4 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Finance dispute decision</h3>
-            <label className="block text-sm font-semibold text-navy">
-              Status
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as InvoiceDisputeStatus)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              >
-                {INVOICE_DISPUTE_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s.replace(/_/g, " ")}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Adjustment credit ({dispute.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(dispute.currency)}
-                min="0"
-                readOnly={approveAdjustment}
-                value={
-                  approveAdjustment
-                    ? minorToMajorInput(dispute.currency, dispute.adjustmentMinor)
-                    : adjustmentMajor
-                }
-                onChange={(e) => setAdjustmentMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy read-only:opacity-70"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Decision note
-              <textarea
-                rows={3}
-                required
-                minLength={2}
-                value={decisionNote}
-                onChange={(e) => setDecisionNote(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="flex items-center gap-2 text-xs text-navy">
-              <input
-                type="checkbox"
-                checked={approveAdjustment}
-                onChange={(e) => setApproveAdjustment(e.target.checked)}
-              />
-              Approve prepared credit adjustment (requires distinct finance approver)
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white"
-            >
-              Save dispute decision
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form onSubmit={handleSubmit(handleDecision)} className="flex flex-col gap-4">
+                <h3 className="text-base font-bold text-navy">Finance dispute decision</h3>
+                <FormSelectField
+                  control={control}
+                  name="status"
+                  label="Status"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={INVOICE_DISPUTE_STATUSES.map((s) => ({
+                    value: s,
+                    label: s.replace(/_/g, " "),
+                  }))}
+                />
+                <FormTextField
+                  control={control}
+                  name="adjustmentMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(dispute.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  readOnly={watchedApproveAdjustment}
+                  label={`Adjustment credit (${dispute.currency})`}
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface read-only:opacity-70"
+                />
+                <FormTextareaField
+                  control={control}
+                  name="decisionNote"
+                  rows={3}
+                  label="Decision note"
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="bg-surface"
+                />
+                <FormCheckboxField
+                  control={control}
+                  name="approveAdjustment"
+                  label="Approve prepared credit adjustment (requires distinct finance approver)"
+                />
+                <Button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="h-11 w-full text-sm font-semibold text-navy-deep"
+                >
+                  Save dispute decision
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : isFinalized ? (
-          <div className="rounded-xl border border-border bg-white p-5 text-sm text-muted-foreground">
-            This dispute decision has been finalized and any approved credit adjustment is locked.
-          </div>
+          <Card>
+            <CardContent className="p-5 text-sm text-muted-foreground">
+              This dispute decision has been finalized and any approved credit adjustment is locked.
+            </CardContent>
+          </Card>
         ) : (
-          <div className="rounded-xl border border-border bg-white p-5 text-sm text-muted-foreground">
-            ShipSwift finance reviews invoice disputes and records approved credit notes against the
-            linked invoice balance.
-          </div>
+          <Card>
+            <CardContent className="p-5 text-sm text-muted-foreground">
+              ShipSwift finance reviews invoice disputes and records approved credit notes against
+              the linked invoice balance.
+            </CardContent>
+          </Card>
         )}
       </aside>
     </div>
