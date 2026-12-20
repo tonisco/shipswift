@@ -34,6 +34,8 @@ apps/web/src/generated/prisma/
 !.env.example
 
 # Testing / Coverage
+apps/web/.data/
+.data/
 coverage/
 playwright-report/
 test-results/

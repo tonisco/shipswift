@@ -5,6 +5,8 @@ node_modules/
 dist/
 dist-worker/
 apps/web/src/generated/prisma/
+apps/web/.data/
+.data/
 out/
 coverage/
 pnpm-lock.yaml
