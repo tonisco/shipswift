@@ -1,5 +1,6 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,8 +14,14 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { useForm, useWatch } from "react-hook-form"
+import { z } from "zod"
 
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import { FormSelectField, FormTextField } from "@/components/ui/form-field"
 import {
   INVOICE_LINE_KINDS,
   INVOICE_STATUSES,
@@ -28,12 +35,10 @@ import {
 } from "@/contracts/money"
 import { WebApiError, webApiFetch } from "@/lib/client-api"
 import type {
-  InvoiceLineKind,
   InvoiceView,
   PaymentAttemptView,
   ReceiptView,
   RefundRequestView,
-  SettlementMethod,
 } from "@/server/modules/billing/domain/billing"
 
 export interface BillingCompanyOption {
@@ -80,6 +85,26 @@ function invoiceBadgeClass(status: string): string {
   }
 }
 
+const invoiceFiltersSchema = z.object({
+  search: z.string(),
+  status: z.string(),
+})
+
+const createInvoiceFormSchema = z.object({
+  companyId: z.string().min(1, "Select a customer company."),
+  shipmentId: z.string(),
+  dueDate: z.string().trim().min(8, "Select a due date."),
+  currency: z
+    .string()
+    .trim()
+    .length(3, "Use a 3-letter ISO currency code.")
+    .transform((v) => v.toUpperCase()),
+  description: z.string().trim().min(2, "Enter a charge description.").max(200),
+  customerAmountMajor: z.string().min(1, "Enter a customer charge amount."),
+  carrierCostMajor: z.string(),
+  notes: z.string().max(1000),
+})
+
 export function InvoicesDirectoryView({
   portal,
   initialInvoices,
@@ -103,35 +128,66 @@ export function InvoicesDirectoryView({
   const base = `/${portal}`
   const idempotencyRef = useRef<string | null>(null)
 
-  const [search, setSearch] = useState(initialQuery ?? "")
-  const [status, setStatus] = useState(initialStatus ?? "")
   const [showCreate, setShowCreate] = useState(false)
-  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [companyId, setCompanyId] = useState(companies[0]?.id ?? "")
-  const [shipmentId, setShipmentId] = useState("")
-  const [dueDate, setDueDate] = useState(defaultDueDate)
-  const [currency, setCurrency] = useState("USD")
-  const [description, setDescription] = useState("Freight linehaul and origin handling")
-  const [customerAmountMajor, setCustomerAmountMajor] = useState("1000.00")
-  const [carrierCostMajor, setCarrierCostMajor] = useState("700.00")
-  const [notes, setNotes] = useState("")
+  const filterForm = useForm<
+    z.input<typeof invoiceFiltersSchema>,
+    unknown,
+    z.output<typeof invoiceFiltersSchema>
+  >({
+    resolver: zodResolver(invoiceFiltersSchema),
+    defaultValues: {
+      search: initialQuery ?? "",
+      status: initialStatus ?? "",
+    },
+  })
 
-  function applyFilters(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  const createForm = useForm<
+    z.input<typeof createInvoiceFormSchema>,
+    unknown,
+    z.output<typeof createInvoiceFormSchema>
+  >({
+    resolver: zodResolver(createInvoiceFormSchema),
+    defaultValues: {
+      companyId: companies[0]?.id ?? "",
+      shipmentId: "",
+      dueDate: defaultDueDate,
+      currency: "USD",
+      description: "Freight linehaul and origin handling",
+      customerAmountMajor: "1000.00",
+      carrierCostMajor: "700.00",
+      notes: "",
+    },
+  })
+
+  const watchedCompanyId = useWatch({ control: createForm.control, name: "companyId" }) ?? ""
+  const watchedCurrency = (
+    useWatch({ control: createForm.control, name: "currency" }) ?? "USD"
+  ).toUpperCase()
+  const prevCompanyRef = useRef(watchedCompanyId)
+
+  useEffect(() => {
+    if (prevCompanyRef.current !== watchedCompanyId) {
+      prevCompanyRef.current = watchedCompanyId
+      createForm.setValue("shipmentId", "")
+    }
+  }, [watchedCompanyId, createForm])
+
+  function applyFilters(values: z.output<typeof invoiceFiltersSchema>) {
     const params = new URLSearchParams()
-    if (search.trim()) params.set("q", search.trim())
-    if (status) params.set("status", status)
+    if (values.search.trim()) params.set("q", values.search.trim())
+    if (values.status) params.set("status", values.status)
     const qs = params.toString()
     router.push(`${base}/invoices${qs ? `?${qs}` : ""}`)
   }
 
-  async function handleCreateInvoice(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleCreateInvoice(values: z.output<typeof createInvoiceFormSchema>) {
     setError(null)
-    const chargeMinor = parseMajorToMinor(customerAmountMajor, currency)
-    const costMinor = carrierCostMajor.trim() ? parseMajorToMinor(carrierCostMajor, currency) : 0
+    const chargeMinor = parseMajorToMinor(values.customerAmountMajor, values.currency)
+    const costMinor = values.carrierCostMajor.trim()
+      ? parseMajorToMinor(values.carrierCostMajor, values.currency)
+      : 0
     if (!Number.isInteger(chargeMinor) || chargeMinor <= 0) {
       setError("Enter a valid positive customer charge amount.")
       return
@@ -144,12 +200,11 @@ export function InvoicesDirectoryView({
       idempotencyRef.current = generateIdempotencyKey("inv-create")
     }
 
-    setCreating(true)
     try {
       const lines = [
         {
           kind: "customer_charge" as const,
-          description: description.trim(),
+          description: values.description.trim(),
           quantity: 1,
           unitAmountMinor: chargeMinor,
         },
@@ -168,11 +223,11 @@ export function InvoicesDirectoryView({
         method: "POST",
         headers: { "Idempotency-Key": idempotencyRef.current },
         body: JSON.stringify({
-          companyId,
-          ...(shipmentId ? { shipmentId } : {}),
-          currency,
-          dueDate,
-          notes: notes.trim() || null,
+          companyId: values.companyId,
+          ...(values.shipmentId ? { shipmentId: values.shipmentId } : {}),
+          currency: values.currency,
+          dueDate: values.dueDate,
+          notes: values.notes.trim() || null,
           estimatedCarrierCostMinor: costMinor,
           lines,
         }),
@@ -182,220 +237,215 @@ export function InvoicesDirectoryView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to create draft invoice.")
-    } finally {
-      setCreating(false)
     }
   }
 
-  const companyShipments = companyId
-    ? shipments.filter((s) => s.companyId === companyId)
+  const companyShipments = watchedCompanyId
+    ? shipments.filter((s) => s.companyId === watchedCompanyId)
     : shipments
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 rounded-xl border border-border bg-white p-5 sm:flex-row sm:items-end sm:justify-between">
-        <form onSubmit={applyFilters} className="grid flex-1 gap-3 sm:grid-cols-3">
-          <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Search
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Invoice number or company"
-              className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            />
-          </label>
-          <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Status
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-            >
-              <option value="">All statuses</option>
-              {INVOICE_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s.replace(/_/g, " ")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="flex items-end">
-            <button
-              type="submit"
-              className="h-11 w-full rounded-lg border border-border bg-white px-4 text-sm font-semibold text-navy hover:bg-surface"
-            >
-              Filter
-            </button>
-          </div>
-        </form>
-
-        {canCreateInvoice ? (
-          <button
-            type="button"
-            onClick={() => setShowCreate((prev) => !prev)}
-            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:opacity-95"
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:justify-between">
+          <form
+            onSubmit={filterForm.handleSubmit(applyFilters)}
+            className="grid flex-1 gap-3 sm:grid-cols-3"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            {showCreate ? "Hide invoice form" : "New draft invoice"}
-          </button>
-        ) : null}
-      </div>
+            <FormTextField
+              control={filterForm.control}
+              name="search"
+              label="Search"
+              placeholder="Invoice number or company"
+              labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+              className="h-11 bg-surface"
+            />
+            <FormSelectField
+              control={filterForm.control}
+              name="status"
+              label="Status"
+              labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+              className="h-11 bg-surface"
+              options={[
+                { value: "", label: "All statuses" },
+                ...INVOICE_STATUSES.map((s) => ({
+                  value: s,
+                  label: s.replace(/_/g, " "),
+                })),
+              ]}
+            />
+            <div className="flex items-end">
+              <Button
+                type="submit"
+                variant="outline"
+                className="h-11 w-full bg-white text-sm font-semibold text-navy hover:bg-surface"
+              >
+                Filter
+              </Button>
+            </div>
+          </form>
+
+          {canCreateInvoice ? (
+            <Button
+              type="button"
+              onClick={() => setShowCreate((prev) => !prev)}
+              className="h-11 shrink-0 gap-2 px-4 text-sm font-semibold text-navy-deep"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              {showCreate ? "Hide invoice form" : "New draft invoice"}
+            </Button>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {canCreateInvoice && showCreate ? (
-        <form
-          onSubmit={handleCreateInvoice}
-          className="space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <h2 className="text-lg font-bold text-navy">Create draft invoice (Finance only)</h2>
-          {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
-              {error}
-            </div>
-          ) : null}
-          <div className="grid gap-4 sm:grid-cols-3">
-            <label className="block text-sm font-semibold text-navy">
-              Customer company
-              <select
-                value={companyId}
-                onChange={(e) => {
-                  setCompanyId(e.target.value)
-                  setShipmentId("")
-                }}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              >
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Linked shipment (optional)
-              <select
-                value={shipmentId}
-                onChange={(e) => setShipmentId(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              >
-                <option value="">None</option>
-                {companyShipments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.reference}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Due date
-              <input
-                type="date"
-                required
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-4">
-            <label className="block text-sm font-semibold text-navy sm:col-span-2">
-              Charge description
-              <input
-                type="text"
-                required
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Customer amount ({currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(currency)}
-                min="0"
-                required
-                value={customerAmountMajor}
-                onChange={(e) => setCustomerAmountMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Carrier cost ({currency}, finance-only)
-              <input
-                type="number"
-                step={getCurrencyMajorStep(currency)}
-                min="0"
-                value={carrierCostMajor}
-                onChange={(e) => setCarrierCostMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block text-sm font-semibold text-navy">
-              Currency (ISO 3-letter)
-              <input
-                type="text"
-                maxLength={3}
-                minLength={3}
-                required
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Notes (optional)
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-          </div>
-          <button
-            type="submit"
-            disabled={creating}
-            className="inline-flex h-11 items-center rounded-lg bg-navy px-5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-          >
-            {creating ? "Creating draft..." : "Create draft invoice"}
-          </button>
-        </form>
+        <Card>
+          <CardContent className="p-6">
+            <form
+              onSubmit={(event) => void createForm.handleSubmit(handleCreateInvoice)(event)}
+              className="flex flex-col gap-4"
+            >
+              <h2 className="text-lg font-bold text-navy">Create draft invoice (Finance only)</h2>
+              {error ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+                  {error}
+                </div>
+              ) : null}
+              <div className="grid gap-4 sm:grid-cols-3">
+                <FormSelectField
+                  control={createForm.control}
+                  name="companyId"
+                  label="Customer company"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={companies.map((c) => ({ value: c.id, label: c.name }))}
+                />
+                <FormSelectField
+                  control={createForm.control}
+                  name="shipmentId"
+                  label="Linked shipment (optional)"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={[
+                    { value: "", label: "None" },
+                    ...companyShipments.map((s) => ({ value: s.id, label: s.reference })),
+                  ]}
+                />
+                <FormTextField
+                  control={createForm.control}
+                  name="dueDate"
+                  type="date"
+                  label="Due date"
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-4">
+                <FormTextField
+                  control={createForm.control}
+                  name="description"
+                  label="Charge description"
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  containerClassName="sm:col-span-2"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={createForm.control}
+                  name="customerAmountMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(watchedCurrency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Customer amount (${watchedCurrency})`}
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={createForm.control}
+                  name="carrierCostMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(watchedCurrency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Carrier cost (${watchedCurrency}, finance-only)`}
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormTextField
+                  control={createForm.control}
+                  name="currency"
+                  maxLength={3}
+                  minLength={3}
+                  label="Currency (ISO 3-letter)"
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface uppercase"
+                />
+                <FormTextField
+                  control={createForm.control}
+                  name="notes"
+                  label="Notes (optional)"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+              </div>
+              <div>
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={createForm.formState.isSubmitting}
+                  className="h-11 px-5 text-sm font-semibold"
+                >
+                  {createForm.formState.isSubmitting ? "Creating draft..." : "Create draft invoice"}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       ) : null}
 
       {initialInvoices.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-white p-8 text-center">
-          <FileSpreadsheet className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-          <h2 className="mt-3 text-base font-bold text-navy">No invoices found</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Issued invoices, payment settlements, and receipts appear here as shipments move through
-            billing.
-          </p>
-        </div>
+        <Card className="border-dashed">
+          <CardContent className="p-8 text-center">
+            <FileSpreadsheet className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+            <h2 className="mt-3 text-base font-bold text-navy">No invoices found</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Issued invoices, payment settlements, and receipts appear here as shipments move
+              through billing.
+            </p>
+          </CardContent>
+        </Card>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-white">
+        <Card className="overflow-hidden">
           <div className="divide-y divide-border">
             {initialInvoices.map((inv) => (
               <div
                 key={inv.id}
                 className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="space-y-1">
+                <div className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-navy">
                       {inv.invoiceNumber}
                     </span>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${invoiceBadgeClass(inv.status)}`}
+                    <Badge
+                      variant="outline"
+                      className={`text-xs font-semibold capitalize ${invoiceBadgeClass(inv.status)}`}
                     >
                       {inv.status.replace(/_/g, " ")}
-                    </span>
+                    </Badge>
                     {inv.customerApprovalRequired ? (
-                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
+                      <Badge
+                        variant="outline"
+                        className="border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900"
+                      >
                         Adjustment pending customer approval
-                      </span>
+                      </Badge>
                     ) : null}
                   </div>
                   <p className="text-sm font-semibold text-navy">
@@ -420,11 +470,35 @@ export function InvoicesDirectoryView({
               </div>
             ))}
           </div>
-        </div>
+        </Card>
       )}
     </div>
   )
 }
+
+const settlementFormSchema = z.object({
+  amountMajor: z.string().min(1, "Enter a settlement amount."),
+  method: z.enum(MANUAL_SETTLEMENT_METHODS),
+  externalReference: z.string().trim().min(2, "Enter external transfer reference.").max(120),
+  settledAt: z.string().trim().min(8, "Select a settlement date."),
+  evidenceNotes: z.string().trim().min(2, "Enter settlement verification notes.").max(1000),
+})
+
+const carrierCostFormSchema = z.object({
+  description: z.string().trim().min(2, "Enter a carrier bill description.").max(200),
+  amountMajor: z.string().min(1, "Enter carrier cost."),
+})
+
+const adjustmentFormSchema = z.object({
+  kind: z.enum(
+    INVOICE_LINE_KINDS.filter((k) => k === "surcharge" || k === "credit") as [
+      "surcharge",
+      "credit",
+    ],
+  ),
+  description: z.string().trim().min(2, "Enter adjustment description.").max(200),
+  amountMajor: z.string().min(1, "Enter adjustment amount."),
+})
 
 export function InvoiceDetailView({
   portal,
@@ -447,61 +521,89 @@ export function InvoiceDetailView({
   const base = `/${portal}`
   const settlementKeyRef = useRef<string | null>(null)
   const [invoice, setInvoice] = useState(initialInvoice)
-  const [busy, setBusy] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  const [settlementAmountMajor, setSettlementAmountMajor] = useState(
-    minorToMajorInput(initialInvoice.currency, initialInvoice.remainingBalanceMinor),
-  )
-  const [settlementMethod, setSettlementMethod] = useState<SettlementMethod>("bank_transfer")
-  const [externalReference, setExternalReference] = useState("")
-  const [settledDate, setSettledDate] = useState(defaultSettlementDate)
-  const [evidenceNotes, setEvidenceNotes] = useState("")
+  const settlementForm = useForm<
+    z.input<typeof settlementFormSchema>,
+    unknown,
+    z.output<typeof settlementFormSchema>
+  >({
+    resolver: zodResolver(settlementFormSchema),
+    defaultValues: {
+      amountMajor: minorToMajorInput(initialInvoice.currency, initialInvoice.remainingBalanceMinor),
+      method: "bank_transfer",
+      externalReference: "",
+      settledAt: defaultSettlementDate,
+      evidenceNotes: "",
+    },
+  })
 
-  const [carrierCostDesc, setCarrierCostDesc] = useState("")
-  const [carrierCostMajor, setCarrierCostMajor] = useState("")
+  const carrierCostForm = useForm<
+    z.input<typeof carrierCostFormSchema>,
+    unknown,
+    z.output<typeof carrierCostFormSchema>
+  >({
+    resolver: zodResolver(carrierCostFormSchema),
+    defaultValues: {
+      description: "",
+      amountMajor: "",
+    },
+  })
 
-  const [adjKind, setAdjKind] = useState<InvoiceLineKind>("surcharge")
-  const [adjDesc, setAdjDesc] = useState("")
-  const [adjMajor, setAdjMajor] = useState("")
+  const adjustmentForm = useForm<
+    z.input<typeof adjustmentFormSchema>,
+    unknown,
+    z.output<typeof adjustmentFormSchema>
+  >({
+    resolver: zodResolver(adjustmentFormSchema),
+    defaultValues: {
+      kind: "surcharge",
+      description: "",
+      amountMajor: "",
+    },
+  })
+
+  const busy =
+    actionBusy ||
+    settlementForm.formState.isSubmitting ||
+    carrierCostForm.formState.isSubmitting ||
+    adjustmentForm.formState.isSubmitting
 
   async function handleIssueInvoice() {
     setError(null)
     setMessage(null)
-    setBusy(true)
+    setActionBusy(true)
     try {
       const issued = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}/issue`, {
         method: "POST",
       })
       setInvoice(issued)
-      setSettlementAmountMajor(minorToMajorInput(issued.currency, issued.remainingBalanceMinor))
+      settlementForm.setValue(
+        "amountMajor",
+        minorToMajorInput(issued.currency, issued.remainingBalanceMinor),
+      )
       setMessage(`Issued invoice ${issued.invoiceNumber} with BillingProfile snapshot.`)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to issue invoice.")
     } finally {
-      setBusy(false)
+      setActionBusy(false)
     }
   }
 
-  async function handleRecordSettlement(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleRecordSettlement(values: z.output<typeof settlementFormSchema>) {
     setError(null)
     setMessage(null)
-    const amountMinor = parseMajorToMinor(settlementAmountMajor, invoice.currency)
+    const amountMinor = parseMajorToMinor(values.amountMajor, invoice.currency)
     if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
       setError("Enter a positive settlement amount.")
-      return
-    }
-    if (evidenceNotes.trim().length < 2) {
-      setError("Enter settlement verification notes (at least 2 characters).")
       return
     }
     if (!settlementKeyRef.current) {
       settlementKeyRef.current = generateIdempotencyKey("settle")
     }
-    setBusy(true)
     try {
       const res = await webApiFetch<{
         readonly invoice: InvoiceView
@@ -511,38 +613,36 @@ export function InvoiceDetailView({
         headers: { "Idempotency-Key": settlementKeyRef.current },
         body: JSON.stringify({
           amountMinor,
-          method: settlementMethod,
-          externalReference: externalReference.trim(),
-          settledAt: settledDate,
-          evidenceNotes: evidenceNotes.trim() || null,
+          method: values.method,
+          externalReference: values.externalReference.trim(),
+          settledAt: values.settledAt,
+          evidenceNotes: values.evidenceNotes.trim() || null,
         }),
       })
       settlementKeyRef.current = null
       setInvoice(res.invoice)
-      setSettlementAmountMajor(
-        minorToMajorInput(res.invoice.currency, res.invoice.remainingBalanceMinor),
-      )
-      setExternalReference("")
-      setEvidenceNotes("")
+      settlementForm.reset({
+        amountMajor: minorToMajorInput(res.invoice.currency, res.invoice.remainingBalanceMinor),
+        method: values.method,
+        externalReference: "",
+        settledAt: values.settledAt,
+        evidenceNotes: "",
+      })
       setMessage(`Recorded settlement and issued receipt ${res.receipt.reference}.`)
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Unable to record settlement.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleAddCarrierCost(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleAddCarrierCost(values: z.output<typeof carrierCostFormSchema>) {
     setError(null)
     setMessage(null)
-    const minor = parseMajorToMinor(carrierCostMajor, invoice.currency)
+    const minor = parseMajorToMinor(values.amountMajor, invoice.currency)
     if (!Number.isInteger(minor) || minor < 0) {
       setError("Enter a valid non-negative carrier cost.")
       return
     }
-    setBusy(true)
     try {
       const updated = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}`, {
         method: "PATCH",
@@ -550,7 +650,7 @@ export function InvoiceDetailView({
           addCarrierCostLines: [
             {
               kind: "carrier_cost",
-              description: carrierCostDesc.trim(),
+              description: values.description.trim(),
               quantity: 1,
               unitAmountMinor: minor,
             },
@@ -558,55 +658,47 @@ export function InvoiceDetailView({
         }),
       })
       setInvoice(updated)
-      setCarrierCostDesc("")
-      setCarrierCostMajor("")
+      carrierCostForm.reset({ description: "", amountMajor: "" })
       setMessage("Recorded internal carrier cost line for margin reconciliation.")
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to record carrier cost.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleProposeAdjustment(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleProposeAdjustment(values: z.output<typeof adjustmentFormSchema>) {
     setError(null)
     setMessage(null)
-    const minor = parseMajorToMinor(adjMajor, invoice.currency)
+    const minor = parseMajorToMinor(values.amountMajor, invoice.currency)
     if (!Number.isInteger(minor) || minor <= 0) {
       setError("Enter a positive adjustment amount.")
       return
     }
-    setBusy(true)
     try {
       const updated = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           proposeAdjustmentLine: {
-            kind: adjKind,
-            description: adjDesc.trim(),
+            kind: values.kind,
+            description: values.description.trim(),
             quantity: 1,
             unitAmountMinor: minor,
           },
         }),
       })
       setInvoice(updated)
-      setAdjDesc("")
-      setAdjMajor("")
+      adjustmentForm.reset({ kind: values.kind, description: "", amountMajor: "" })
       setMessage("Prepared separate post-issue adjustment line for approval.")
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Failed to propose adjustment.")
-    } finally {
-      setBusy(false)
     }
   }
 
   async function handleApproveAdjustmentLine(lineId: string) {
     setError(null)
     setMessage(null)
-    setBusy(true)
+    setActionBusy(true)
     try {
       const updated = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}`, {
         method: "PATCH",
@@ -618,14 +710,14 @@ export function InvoiceDetailView({
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Unable to approve adjustment.")
     } finally {
-      setBusy(false)
+      setActionBusy(false)
     }
   }
 
   async function handleCustomerApproveAdjustment() {
     setError(null)
     setMessage(null)
-    setBusy(true)
+    setActionBusy(true)
     try {
       const updated = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}`, {
         method: "PATCH",
@@ -637,7 +729,7 @@ export function InvoiceDetailView({
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Unable to approve adjustment.")
     } finally {
-      setBusy(false)
+      setActionBusy(false)
     }
   }
 
@@ -783,14 +875,15 @@ export function InvoiceDetailView({
                     {formatMoney(invoice.currency, line.amountMinor)}
                   </span>
                   {canManageFinance && !line.isApproved ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="navy"
                       disabled={busy}
                       onClick={() => handleApproveAdjustmentLine(line.id)}
-                      className="inline-flex h-9 items-center rounded-lg bg-navy px-3 text-xs font-semibold text-white"
+                      className="h-9 px-3 text-xs font-semibold"
                     >
                       Approve adjustment
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </div>
@@ -988,212 +1081,215 @@ export function InvoiceDetailView({
         </section>
       </div>
 
-      <aside aria-label="Invoice actions" className="space-y-6">
+      <aside aria-label="Invoice actions" className="flex flex-col gap-6">
         {canApproveCustomerAdjustment &&
         invoice.customerApprovalRequired &&
         invoice.lines.some(
           (l) => l.kind === "surcharge" && l.isApproved && l.isCustomerApproved === false,
         ) ? (
-          <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-5">
-            <h3 className="text-sm font-bold text-amber-950">Adjustment awaiting approval</h3>
-            <p className="text-xs text-amber-900">
-              Approve this post-issue surcharge on behalf of your company to add it to your payable
-              invoice total.
-            </p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleCustomerApproveAdjustment}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-navy px-4 text-sm font-semibold text-white"
-            >
-              Approve billing adjustment
-            </button>
-          </div>
+          <Card className="border-amber-200 bg-amber-50">
+            <CardContent className="flex flex-col gap-3 p-5">
+              <h3 className="text-sm font-bold text-amber-950">Adjustment awaiting approval</h3>
+              <p className="text-xs text-amber-900">
+                Approve this post-issue surcharge on behalf of your company to add it to your
+                payable invoice total.
+              </p>
+              <Button
+                type="button"
+                variant="navy"
+                disabled={busy}
+                onClick={handleCustomerApproveAdjustment}
+                className="h-11 w-full text-sm font-semibold"
+              >
+                Approve billing adjustment
+              </Button>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance && invoice.status === "draft" ? (
-          <div className="space-y-3 rounded-xl border border-border bg-white p-5">
-            <h3 className="text-base font-bold text-navy">Issue invoice</h3>
-            <p className="text-xs text-muted-foreground">
-              Snapshots the company BillingProfile and locks customer-facing draft lines.
-            </p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleIssueInvoice}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              Issue invoice now
-            </button>
-          </div>
+          <Card>
+            <CardContent className="flex flex-col gap-3 p-5">
+              <h3 className="text-base font-bold text-navy">Issue invoice</h3>
+              <p className="text-xs text-muted-foreground">
+                Snapshots the company BillingProfile and locks customer-facing draft lines.
+              </p>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={handleIssueInvoice}
+                className="h-11 w-full text-sm font-semibold text-navy-deep"
+              >
+                Issue invoice now
+              </Button>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance &&
         (invoice.status === "issued" || invoice.status === "partially_paid") ? (
-          <form
-            onSubmit={handleRecordSettlement}
-            className="space-y-4 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Record verified settlement</h3>
-            <label className="block text-sm font-semibold text-navy">
-              Amount ({invoice.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(invoice.currency)}
-                min="0"
-                required
-                value={settlementAmountMajor}
-                onChange={(e) => setSettlementAmountMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Method
-              <select
-                value={settlementMethod}
-                onChange={(e) => setSettlementMethod(e.target.value as SettlementMethod)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={(event) =>
+                  void settlementForm.handleSubmit(handleRecordSettlement)(event)
+                }
+                className="flex flex-col gap-4"
               >
-                {MANUAL_SETTLEMENT_METHODS.map((m) => (
-                  <option key={m} value={m}>
-                    {m.replace(/_/g, " ")}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              External transfer reference
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={externalReference}
-                onChange={(e) => setExternalReference(e.target.value)}
-                placeholder="WIRE-2026-8841"
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Settlement date
-              <input
-                type="date"
-                required
-                value={settledDate}
-                onChange={(e) => setSettledDate(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Verification notes
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={evidenceNotes}
-                onChange={(e) => setEvidenceNotes(e.target.value)}
-                placeholder="Bank receipt or wire advice verified"
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy || invoice.remainingBalanceMinor <= 0}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              Record settlement & receipt
-            </button>
-          </form>
+                <h3 className="text-base font-bold text-navy">Record verified settlement</h3>
+                <FormTextField
+                  control={settlementForm.control}
+                  name="amountMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(invoice.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Amount (${invoice.currency})`}
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <FormSelectField
+                  control={settlementForm.control}
+                  name="method"
+                  label="Method"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={MANUAL_SETTLEMENT_METHODS.map((m) => ({
+                    value: m,
+                    label: m.replace(/_/g, " "),
+                  }))}
+                />
+                <FormTextField
+                  control={settlementForm.control}
+                  name="externalReference"
+                  label="External transfer reference"
+                  required
+                  placeholder="WIRE-2026-8841"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={settlementForm.control}
+                  name="settledAt"
+                  type="date"
+                  label="Settlement date"
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={settlementForm.control}
+                  name="evidenceNotes"
+                  label="Verification notes"
+                  required
+                  placeholder="Bank receipt or wire advice verified"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <Button
+                  type="submit"
+                  disabled={busy || invoice.remainingBalanceMinor <= 0}
+                  className="h-11 w-full text-sm font-semibold text-navy-deep"
+                >
+                  Record settlement & receipt
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance ? (
-          <form
-            onSubmit={handleAddCarrierCost}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Add carrier cost bill line</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Carrier bill description
-              <input
-                type="text"
-                required
-                value={carrierCostDesc}
-                onChange={(e) => setCarrierCostDesc(e.target.value)}
-                placeholder="Port detention bill"
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Cost ({invoice.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(invoice.currency)}
-                min="0"
-                required
-                value={carrierCostMajor}
-                onChange={(e) => setCarrierCostMajor(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-navy hover:bg-white"
-            >
-              Record carrier cost
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={carrierCostForm.handleSubmit(handleAddCarrierCost)}
+                className="flex flex-col gap-3"
+              >
+                <h3 className="text-sm font-bold text-navy">Add carrier cost bill line</h3>
+                <FormTextField
+                  control={carrierCostForm.control}
+                  name="description"
+                  label="Carrier bill description"
+                  required
+                  placeholder="Port detention bill"
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={carrierCostForm.control}
+                  name="amountMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(invoice.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Cost (${invoice.currency})`}
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-11 w-full bg-surface text-sm font-semibold text-navy hover:bg-white"
+                >
+                  Record carrier cost
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canManageFinance && invoice.status !== "draft" && invoice.status !== "void" ? (
-          <form
-            onSubmit={handleProposeAdjustment}
-            className="space-y-3 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-sm font-bold text-navy">Prepare post-issue adjustment</h3>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Adjustment kind
-              <select
-                value={adjKind}
-                onChange={(e) => setAdjKind(e.target.value as InvoiceLineKind)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={adjustmentForm.handleSubmit(handleProposeAdjustment)}
+                className="flex flex-col gap-3"
               >
-                {INVOICE_LINE_KINDS.filter((k) => k === "surcharge" || k === "credit").map((k) => (
-                  <option key={k} value={k}>
-                    {k}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Reason / description
-              <input
-                type="text"
-                required
-                value={adjDesc}
-                onChange={(e) => setAdjDesc(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Amount ({invoice.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(invoice.currency)}
-                min="0"
-                required
-                value={adjMajor}
-                onChange={(e) => setAdjMajor(e.target.value)}
-                className="mt-1 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-navy hover:bg-white"
-            >
-              Submit adjustment for approval
-            </button>
-          </form>
+                <h3 className="text-sm font-bold text-navy">Prepare post-issue adjustment</h3>
+                <FormSelectField
+                  control={adjustmentForm.control}
+                  name="kind"
+                  label="Adjustment kind"
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                  options={INVOICE_LINE_KINDS.filter(
+                    (k) => k === "surcharge" || k === "credit",
+                  ).map((k) => ({ value: k, label: k }))}
+                />
+                <FormTextField
+                  control={adjustmentForm.control}
+                  name="description"
+                  label="Reason / description"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextField
+                  control={adjustmentForm.control}
+                  name="amountMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(invoice.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Amount (${invoice.currency})`}
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-11 w-full bg-surface text-sm font-semibold text-navy hover:bg-white"
+                >
+                  Submit adjustment for approval
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {invoice.status !== "draft" ? (

@@ -1,5 +1,6 @@
 "use client"
 
+import { zodResolver } from "@hookform/resolvers/zod"
 import {
   AlertTriangle,
   ArrowRight,
@@ -15,8 +16,16 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { useForm, useWatch } from "react-hook-form"
+import { z } from "zod"
 
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import { FormSelectField, FormTextareaField, FormTextField } from "@/components/ui/form-field"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import {
   formatMinorAmount,
   getCurrencyMajorStep,
@@ -79,6 +88,10 @@ function refundStatusBadgeClass(status: RefundRequestView["status"]): string {
   }
 }
 
+const checkoutFormSchema = z.object({
+  amountMajor: z.string().min(1, "Enter a positive payment amount."),
+})
+
 export function InvoicePayView({
   portal,
   invoice,
@@ -94,23 +107,29 @@ export function InvoicePayView({
 }) {
   const base = `/${portal}`
   const idempotencyKeyRef = useRef<string | null>(null)
-  const [amountMajor, setAmountMajor] = useState(
-    minorToMajorInput(invoice.currency, invoice.remainingBalanceMinor),
-  )
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [createdAttempt, setCreatedAttempt] = useState<PaymentAttemptView | null>(null)
+
+  const {
+    control,
+    handleSubmit,
+    formState: { isSubmitting },
+  } = useForm<z.input<typeof checkoutFormSchema>, unknown, z.output<typeof checkoutFormSchema>>({
+    resolver: zodResolver(checkoutFormSchema),
+    defaultValues: {
+      amountMajor: minorToMajorInput(invoice.currency, invoice.remainingBalanceMinor),
+    },
+  })
 
   const isPayable =
     (invoice.status === "issued" || invoice.status === "partially_paid") &&
     invoice.remainingBalanceMinor > 0
   const canStartCheckout = portal === "client" && isPayable && paymentProviderEnabled
 
-  async function handleStartCheckout(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleStartCheckout(values: z.output<typeof checkoutFormSchema>) {
     setError(null)
 
-    const amountMinor = parseMajorInputToMinor(amountMajor, invoice.currency)
+    const amountMinor = parseMajorInputToMinor(values.amountMajor, invoice.currency)
     if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
       setError("Enter a positive payment amount.")
       return
@@ -126,7 +145,6 @@ export function InvoicePayView({
       idempotencyKeyRef.current = generateIdempotencyKey("checkout")
     }
 
-    setBusy(true)
     try {
       const attempt = await webApiFetch<PaymentAttemptView>(`/invoices/${invoice.id}/checkout`, {
         method: "POST",
@@ -141,13 +159,11 @@ export function InvoicePayView({
       setCreatedAttempt(attempt)
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not start online checkout.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-mono text-xs font-semibold text-muted-foreground">
@@ -173,156 +189,175 @@ export function InvoicePayView({
       ) : null}
 
       {!paymentProviderEnabled ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950">
-          <p className="font-bold">Online card checkout is not configured ({providerLabel})</p>
-          <p className="mt-1">
-            Use bank transfer or verified settlement via finance until an online gateway provider is
-            configured on the server.
-          </p>
-        </div>
+        <Card className="border-amber-200 bg-amber-50">
+          <CardContent className="p-5 text-sm text-amber-950">
+            <p className="font-bold">Online card checkout is not configured ({providerLabel})</p>
+            <p className="mt-1">
+              Use bank transfer or verified settlement via finance until an online gateway provider
+              is configured on the server.
+            </p>
+          </CardContent>
+        </Card>
       ) : null}
 
       {portal === "admin" ? (
-        <div className="rounded-xl border border-border bg-white p-5 text-sm text-muted-foreground">
-          Finance and operations users monitor and reconcile customer checkout attempts here.
-          Customer payers launch hosted checkout from the client portal.
-        </div>
+        <Card>
+          <CardContent className="p-5 text-sm text-muted-foreground">
+            Finance and operations users monitor and reconcile customer checkout attempts here.
+            Customer payers launch hosted checkout from the client portal.
+          </CardContent>
+        </Card>
       ) : null}
 
       {createdAttempt ? (
-        <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50 p-6">
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
-            <div>
-              <h3 className="text-base font-bold text-emerald-950">
-                Checkout session {createdAttempt.reference}{" "}
-                {createdAttempt.checkoutUrl ? "created" : "awaiting confirmation"}
-              </h3>
-              <p className="mt-1 text-sm text-emerald-900">
-                Amount:{" "}
-                <strong>{formatMoney(createdAttempt.currency, createdAttempt.amountMinor)}</strong>{" "}
-                via {createdAttempt.provider}.
-              </p>
+        <Card className="border-emerald-200 bg-emerald-50">
+          <CardContent className="flex flex-col gap-4 p-6">
+            <div className="flex items-start gap-3">
+              <CheckCircle2
+                className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700"
+                aria-hidden="true"
+              />
+              <div>
+                <h3 className="text-base font-bold text-emerald-950">
+                  Checkout session {createdAttempt.reference}{" "}
+                  {createdAttempt.checkoutUrl ? "created" : "awaiting confirmation"}
+                </h3>
+                <p className="mt-1 text-sm text-emerald-900">
+                  Amount:{" "}
+                  <strong>
+                    {formatMoney(createdAttempt.currency, createdAttempt.amountMinor)}
+                  </strong>{" "}
+                  via {createdAttempt.provider}.
+                </p>
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            {createdAttempt.checkoutUrl && (
-              <a
-                href={createdAttempt.checkoutUrl}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-navy px-5 text-sm font-semibold text-white hover:opacity-95"
+            <div className="flex flex-wrap gap-3">
+              {createdAttempt.checkoutUrl && (
+                <a
+                  href={createdAttempt.checkoutUrl}
+                  className="inline-flex h-11 items-center gap-2 rounded-lg bg-navy px-5 text-sm font-semibold text-white hover:opacity-95"
+                >
+                  Continue to hosted checkout
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              )}
+              <Link
+                href={`${base}/payments/${createdAttempt.id}/pending`}
+                className="inline-flex h-11 items-center gap-2 rounded-lg border border-border bg-white px-4 text-sm font-semibold text-navy hover:bg-surface"
               >
-                Continue to hosted checkout
-                <ExternalLink className="h-4 w-4" aria-hidden="true" />
-              </a>
-            )}
-            <Link
-              href={`${base}/payments/${createdAttempt.id}/pending`}
-              className="inline-flex h-11 items-center gap-2 rounded-lg border border-border bg-white px-4 text-sm font-semibold text-navy hover:bg-surface"
-            >
-              Track payment status
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
-          </div>
-        </div>
+                Track payment status
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
       ) : null}
 
       {canStartCheckout ? (
-        <form
-          onSubmit={handleStartCheckout}
-          className="space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <div className="flex items-center gap-2">
-            <CreditCard className="h-5 w-5 text-navy" aria-hidden="true" />
-            <h3 className="text-base font-bold text-navy">
-              Start hosted online payment ({providerLabel})
-            </h3>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            You can pay the full balance or enter a partial payment amount. Completion is only
-            recorded after verified webhook confirmation from the payment provider.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block text-sm font-semibold text-navy">
-              Payment amount ({invoice.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(invoice.currency)}
-                min="0"
-                required
-                value={amountMajor}
-                onChange={(e) => setAmountMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <div className="flex items-end">
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-navy px-5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-              >
-                {busy ? "Creating session..." : "Proceed to secure checkout"}
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </form>
-      ) : null}
-
-      <section className="rounded-xl border border-border bg-white p-6">
-        <h3 className="text-base font-bold text-navy">
-          Payment attempts for {invoice.invoiceNumber}
-        </h3>
-        {existingAttempts.length === 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">
-            No online payment attempts have been started for this invoice yet.
-          </p>
-        ) : (
-          <div className="mt-4 divide-y divide-border">
-            {existingAttempts.map((att) => (
-              <div
-                key={att.id}
-                className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-navy">{att.reference}</span>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${paymentStatusBadgeClass(att.status)}`}
-                    >
-                      {att.status}
-                    </span>
-                  </div>
-                  <p className="text-sm font-semibold text-navy">
-                    {formatMoney(att.currency, att.amountMinor)} · {att.provider} (
-                    {att.providerAccountId})
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Created {formatDateTime(att.createdAt)}
-                    {att.receiptReference ? ` · Receipt ${att.receiptReference}` : ""}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    href={`${base}/payments/${att.id}/${att.status === "failed" || att.status === "expired" || att.status === "cancelled" ? "failed" : "pending"}`}
-                    className="inline-flex h-10 items-center rounded-lg border border-border bg-surface px-3.5 text-xs font-semibold text-navy hover:bg-white"
+        <Card>
+          <CardContent className="p-6">
+            <form
+              onSubmit={(event) => void handleSubmit(handleStartCheckout)(event)}
+              className="flex flex-col gap-4"
+            >
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-5 w-5 text-navy" aria-hidden="true" />
+                <h3 className="text-base font-bold text-navy">
+                  Start hosted online payment ({providerLabel})
+                </h3>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                You can pay the full balance or enter a partial payment amount. Completion is only
+                recorded after verified webhook confirmation from the payment provider.
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormTextField
+                  control={control}
+                  name="amountMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(invoice.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Payment amount (${invoice.currency})`}
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <div className="flex items-end">
+                  <Button
+                    type="submit"
+                    variant="navy"
+                    disabled={isSubmitting}
+                    className="h-11 w-full gap-2 px-5 text-sm font-semibold"
                   >
-                    Open status
-                  </Link>
-                  {att.receiptId ? (
-                    <Link
-                      href={`${base}/receipts/${att.receiptId}`}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-navy hover:bg-surface"
-                    >
-                      <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
-                      Receipt
-                    </Link>
-                  ) : null}
+                    {isSubmitting ? "Creating session..." : "Proceed to secure checkout"}
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+            </form>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardContent className="p-6">
+          <h3 className="text-base font-bold text-navy">
+            Payment attempts for {invoice.invoiceNumber}
+          </h3>
+          {existingAttempts.length === 0 ? (
+            <p className="mt-2 text-sm text-muted-foreground">
+              No online payment attempts have been started for this invoice yet.
+            </p>
+          ) : (
+            <div className="mt-4 divide-y divide-border">
+              {existingAttempts.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-navy">{att.reference}</span>
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold capitalize ${paymentStatusBadgeClass(att.status)}`}
+                      >
+                        {att.status}
+                      </Badge>
+                    </div>
+                    <p className="text-sm font-semibold text-navy">
+                      {formatMoney(att.currency, att.amountMinor)} · {att.provider} (
+                      {att.providerAccountId})
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Created {formatDateTime(att.createdAt)}
+                      {att.receiptReference ? ` · Receipt ${att.receiptReference}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      href={`${base}/payments/${att.id}/${att.status === "failed" || att.status === "expired" || att.status === "cancelled" ? "failed" : "pending"}`}
+                      className="inline-flex h-10 items-center rounded-lg border border-border bg-surface px-3.5 text-xs font-semibold text-navy hover:bg-white"
+                    >
+                      Open status
+                    </Link>
+                    {att.receiptId ? (
+                      <Link
+                        href={`${base}/receipts/${att.receiptId}`}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-navy hover:bg-surface"
+                      >
+                        <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                        Receipt
+                      </Link>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -500,25 +535,27 @@ export function PaymentPendingView({
               Retry online payment
             </Link>
           ) : null}
-          <button
+          <Button
             type="button"
+            variant="outline"
             disabled={busy}
             onClick={refreshStatus}
-            className="inline-flex h-11 items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-navy hover:bg-white disabled:opacity-60"
+            className="h-11 gap-2 bg-surface px-4 text-sm font-semibold text-navy hover:bg-white"
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Refresh server state
-          </button>
+          </Button>
           {canReconcile ? (
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={busy}
               onClick={handleReconcile}
-              className="inline-flex h-11 items-center gap-2 rounded-lg border border-navy bg-white px-4 text-sm font-semibold text-navy hover:bg-surface disabled:opacity-60"
+              className="h-11 gap-2 border-navy bg-white px-4 text-sm font-semibold text-navy hover:bg-surface"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               Reconcile with provider
-            </button>
+            </Button>
           ) : null}
         </div>
       </section>
@@ -593,6 +630,12 @@ export interface RefundInvoiceOption {
   readonly refundableBalanceMinor: number
 }
 
+const createRefundFormSchema = z.object({
+  sourceId: z.string().min(1, "Select an eligible settled invoice."),
+  amountMajor: z.string().min(1, "Enter a refund amount."),
+  reason: z.string().trim().min(5, "Explain the reason for this refund.").max(2000),
+})
+
 export function RefundsDirectoryView({
   portal,
   initialRefunds,
@@ -611,31 +654,58 @@ export function RefundsDirectoryView({
   const idempotencyKeyRef = useRef<string | null>(null)
   const initialSelectedInvoice =
     invoicesForRefund.find((i) => i.id === initialInvoiceId) ?? invoicesForRefund[0]
-  const [sourceId, setSourceId] = useState(
-    initialSelectedInvoice?.paymentAttemptId ?? initialSelectedInvoice?.id ?? "",
-  )
-  const [amountMajor, setAmountMajor] = useState(
-    initialSelectedInvoice
-      ? minorToMajorInput(
-          initialSelectedInvoice.currency,
-          initialSelectedInvoice.refundableBalanceMinor,
-        )
-      : "",
-  )
-  const [reason, setReason] = useState("")
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const selectedInvoice =
-    invoicesForRefund.find((i) => (i.paymentAttemptId ?? i.id) === sourceId) ?? null
+  const {
+    control,
+    handleSubmit,
+    setValue,
+    formState: { isSubmitting },
+  } = useForm<
+    z.input<typeof createRefundFormSchema>,
+    unknown,
+    z.output<typeof createRefundFormSchema>
+  >({
+    resolver: zodResolver(createRefundFormSchema),
+    defaultValues: {
+      sourceId: initialSelectedInvoice?.paymentAttemptId ?? initialSelectedInvoice?.id ?? "",
+      amountMajor: initialSelectedInvoice
+        ? minorToMajorInput(
+            initialSelectedInvoice.currency,
+            initialSelectedInvoice.refundableBalanceMinor,
+          )
+        : "",
+      reason: "",
+    },
+  })
 
-  async function handleCreateRefund(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!selectedInvoice) {
+  const watchedSourceId = useWatch({ control, name: "sourceId" }) ?? ""
+  const prevSourceIdRef = useRef(watchedSourceId)
+
+  useEffect(() => {
+    if (prevSourceIdRef.current !== watchedSourceId) {
+      prevSourceIdRef.current = watchedSourceId
+      idempotencyKeyRef.current = null
+      const next = invoicesForRefund.find(
+        (inv) => (inv.paymentAttemptId ?? inv.id) === watchedSourceId,
+      )
+      if (next) {
+        setValue("amountMajor", minorToMajorInput(next.currency, next.refundableBalanceMinor))
+      }
+    }
+  }, [watchedSourceId, invoicesForRefund, setValue])
+
+  const selectedInvoice =
+    invoicesForRefund.find((i) => (i.paymentAttemptId ?? i.id) === watchedSourceId) ?? null
+
+  async function handleCreateRefund(values: z.output<typeof createRefundFormSchema>) {
+    const invoiceMatch =
+      invoicesForRefund.find((i) => (i.paymentAttemptId ?? i.id) === values.sourceId) ?? null
+    if (!invoiceMatch) {
       setError("Select an eligible settled invoice.")
       return
     }
-    const requestedAmountMinor = parseMajorInputToMinor(amountMajor, selectedInvoice.currency)
+    const requestedAmountMinor = parseMajorInputToMinor(values.amountMajor, invoiceMatch.currency)
     if (!Number.isInteger(requestedAmountMinor) || requestedAmountMinor <= 0) {
       setError("Enter a positive refund amount.")
       return
@@ -644,17 +714,16 @@ export function RefundsDirectoryView({
       idempotencyKeyRef.current = generateIdempotencyKey("refund")
     }
     setError(null)
-    setBusy(true)
     try {
       const created = await webApiFetch<RefundRequestView>("/refunds", {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKeyRef.current },
         body: JSON.stringify({
-          invoiceId: selectedInvoice.id,
-          paymentAttemptId: selectedInvoice.paymentAttemptId,
-          offlineSettlement: !selectedInvoice.paymentAttemptId,
+          invoiceId: invoiceMatch.id,
+          paymentAttemptId: invoiceMatch.paymentAttemptId,
+          offlineSettlement: !invoiceMatch.paymentAttemptId,
           requestedAmountMinor,
-          reason: reason.trim(),
+          reason: values.reason.trim(),
         }),
       })
       idempotencyKeyRef.current = null
@@ -662,13 +731,11 @@ export function RefundsDirectoryView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not submit refund request.")
-    } finally {
-      setBusy(false)
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {error ? (
         <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -677,101 +744,93 @@ export function RefundsDirectoryView({
       ) : null}
 
       {canCreateRefund && invoicesForRefund.length > 0 ? (
-        <form
-          onSubmit={handleCreateRefund}
-          className="space-y-4 rounded-xl border border-border bg-white p-6"
-        >
-          <div className="flex items-center gap-2">
-            <RotateCcw className="h-5 w-5 text-navy" aria-hidden="true" />
-            <h2 className="text-base font-bold text-navy">Request refund</h2>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block text-sm font-semibold text-navy">
-              Invoice and original payment
-              <select
-                value={sourceId}
-                onChange={(e) => {
-                  const next = invoicesForRefund.find(
-                    (inv) => (inv.paymentAttemptId ?? inv.id) === e.target.value,
-                  )
-                  setSourceId(e.target.value)
-                  idempotencyKeyRef.current = null
-                  if (next) {
-                    setAmountMajor(minorToMajorInput(next.currency, next.refundableBalanceMinor))
-                  }
-                }}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              >
-                {invoicesForRefund.map((inv) => (
-                  <option
-                    key={inv.paymentAttemptId ?? inv.id}
-                    value={inv.paymentAttemptId ?? inv.id}
-                  >
-                    {inv.invoiceNumber} / {inv.paymentReference} (Refundable{" "}
-                    {formatMoney(inv.currency, inv.refundableBalanceMinor)})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Requested amount ({selectedInvoice?.currency ?? "USD"})
-              <input
-                type="number"
-                step={selectedInvoice ? getCurrencyMajorStep(selectedInvoice.currency) : "0.01"}
-                min="0"
+        <Card>
+          <CardContent className="p-6">
+            <form
+              onSubmit={(event) => void handleSubmit(handleCreateRefund)(event)}
+              className="flex flex-col gap-4"
+            >
+              <div className="flex items-center gap-2">
+                <RotateCcw className="h-5 w-5 text-navy" aria-hidden="true" />
+                <h2 className="text-base font-bold text-navy">Request refund</h2>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormSelectField
+                  control={control}
+                  name="sourceId"
+                  label="Invoice and original payment"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                  options={invoicesForRefund.map((inv) => ({
+                    value: inv.paymentAttemptId ?? inv.id,
+                    label: `${inv.invoiceNumber} / ${inv.paymentReference} (Refundable ${formatMoney(inv.currency, inv.refundableBalanceMinor)})`,
+                  }))}
+                />
+                <FormTextField
+                  control={control}
+                  name="amountMajor"
+                  type="number"
+                  step={selectedInvoice ? getCurrencyMajorStep(selectedInvoice.currency) : "0.01"}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Requested amount (${selectedInvoice?.currency ?? "USD"})`}
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+              </div>
+              <FormTextareaField
+                control={control}
+                name="reason"
                 required
-                value={amountMajor}
-                onChange={(e) => setAmountMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
+                rows={2}
+                label="Reason for refund"
+                placeholder="Explain duplicate charge, over-collection, or cancelled service."
+                labelClassName="text-sm font-semibold text-navy"
+                className="bg-surface"
               />
-            </label>
-          </div>
-          <label className="block text-sm font-semibold text-navy">
-            Reason for refund
-            <textarea
-              required
-              minLength={5}
-              rows={2}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Explain duplicate charge, over-collection, or cancelled service."
-              className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex h-11 items-center rounded-lg bg-navy px-5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-          >
-            {busy ? "Submitting..." : "Submit refund request"}
-          </button>
-        </form>
+              <div>
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={isSubmitting}
+                  className="h-11 px-5 text-sm font-semibold"
+                >
+                  {isSubmitting ? "Submitting..." : "Submit refund request"}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       ) : null}
 
       {initialRefunds.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-white p-8 text-center">
-          <RotateCcw className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-          <h2 className="mt-3 text-base font-bold text-navy">No refund requests</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Customer refund requests and dual-approved finance disbursements appear here.
-          </p>
-        </div>
+        <Card className="border-dashed">
+          <CardContent className="p-8 text-center">
+            <RotateCcw className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+            <h2 className="mt-3 text-base font-bold text-navy">No refund requests</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Customer refund requests and dual-approved finance disbursements appear here.
+            </p>
+          </CardContent>
+        </Card>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-white">
+        <Card className="overflow-hidden">
           <div className="divide-y divide-border">
             {initialRefunds.map((rf) => (
               <div
                 key={rf.id}
                 className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="space-y-1">
+                <div className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-navy">{rf.reference}</span>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${refundStatusBadgeClass(rf.status)}`}
+                    <Badge
+                      variant="outline"
+                      className={`text-xs font-semibold capitalize ${refundStatusBadgeClass(rf.status)}`}
                     >
                       {rf.status.replace(/_/g, " ")}
-                    </span>
+                    </Badge>
                   </div>
                   <p className="text-sm font-semibold text-navy">
                     {rf.companyName ?? "Customer"} · Invoice {rf.invoiceNumber ?? rf.invoiceId}
@@ -795,11 +854,24 @@ export function RefundsDirectoryView({
               </div>
             ))}
           </div>
-        </div>
+        </Card>
       )}
     </div>
   )
 }
+
+const refundPrepareFormSchema = z.object({
+  prepareMajor: z.string().min(1, "Enter approved amount."),
+  prepareNote: z.string().trim().min(3, "Enter a preparation note.").max(1000),
+})
+
+const refundApproveFormSchema = z.object({
+  approvalNote: z.string().trim().min(3, "Enter an approval note.").max(1000),
+})
+
+const refundDeclineFormSchema = z.object({
+  declineNote: z.string().trim().min(3, "Enter a decline reason.").max(1000),
+})
 
 export function RefundDetailView({
   portal,
@@ -816,25 +888,54 @@ export function RefundDetailView({
   const base = `/${portal}`
   const approveKeyRef = useRef<string | null>(null)
   const [refund, setRefund] = useState(initialRefund)
-  const [busy, setBusy] = useState(false)
+  const [reconcileBusy, setReconcileBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
-
-  const [prepareMajor, setPrepareMajor] = useState(
-    minorToMajorInput(
-      initialRefund.currency,
-      initialRefund.approvedAmountMinor > 0
-        ? initialRefund.approvedAmountMinor
-        : initialRefund.requestedAmountMinor,
-    ),
-  )
-  const [prepareNote, setPrepareNote] = useState("")
-  const [approvalNote, setApprovalNote] = useState("")
   const [providerRefundId, setProviderRefundId] = useState("")
   const needsReference = refund.transactions.some(
     (t) => t.status === "pending" && !t.providerRefundId,
   )
-  const [declineNote, setDeclineNote] = useState("")
+
+  const prepareForm = useForm<
+    z.input<typeof refundPrepareFormSchema>,
+    unknown,
+    z.output<typeof refundPrepareFormSchema>
+  >({
+    resolver: zodResolver(refundPrepareFormSchema),
+    defaultValues: {
+      prepareMajor: minorToMajorInput(
+        initialRefund.currency,
+        initialRefund.approvedAmountMinor > 0
+          ? initialRefund.approvedAmountMinor
+          : initialRefund.requestedAmountMinor,
+      ),
+      prepareNote: "",
+    },
+  })
+
+  const approveForm = useForm<
+    z.input<typeof refundApproveFormSchema>,
+    unknown,
+    z.output<typeof refundApproveFormSchema>
+  >({
+    resolver: zodResolver(refundApproveFormSchema),
+    defaultValues: { approvalNote: "" },
+  })
+
+  const declineForm = useForm<
+    z.input<typeof refundDeclineFormSchema>,
+    unknown,
+    z.output<typeof refundDeclineFormSchema>
+  >({
+    resolver: zodResolver(refundDeclineFormSchema),
+    defaultValues: { declineNote: "" },
+  })
+
+  const busy =
+    reconcileBusy ||
+    prepareForm.formState.isSubmitting ||
+    approveForm.formState.isSubmitting ||
+    declineForm.formState.isSubmitting
 
   const preparedByCurrentUser = Boolean(
     refund.preparedById && refund.preparedById === currentActorId,
@@ -853,23 +954,21 @@ export function RefundDetailView({
     refund.status !== "processing"
   const canReconcile = canManageFinance && refund.status === "processing"
 
-  async function handlePrepare(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handlePrepare(values: z.output<typeof refundPrepareFormSchema>) {
     setError(null)
     setMessage(null)
-    const approvedAmountMinor = parseMajorInputToMinor(prepareMajor, refund.currency)
+    const approvedAmountMinor = parseMajorInputToMinor(values.prepareMajor, refund.currency)
     if (!Number.isInteger(approvedAmountMinor) || approvedAmountMinor <= 0) {
       setError("Enter a positive approved refund amount.")
       return
     }
-    setBusy(true)
     try {
       const updated = await webApiFetch<RefundRequestView>(`/refunds/${refund.id}/decision`, {
         method: "POST",
         body: JSON.stringify({
           action: "prepare",
           approvedAmountMinor,
-          decisionNote: prepareNote.trim(),
+          decisionNote: values.prepareNote.trim(),
         }),
       })
       setRefund(updated)
@@ -879,19 +978,15 @@ export function RefundDetailView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not prepare refund.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleApprove(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleApprove(values: z.output<typeof refundApproveFormSchema>) {
     setError(null)
     setMessage(null)
     if (!approveKeyRef.current) {
       approveKeyRef.current = generateIdempotencyKey("refund-approve")
     }
-    setBusy(true)
     try {
       const updated = await webApiFetch<RefundRequestView>(`/refunds/${refund.id}/decision`, {
         method: "POST",
@@ -899,7 +994,7 @@ export function RefundDetailView({
         body: JSON.stringify({
           action: "approve",
           expectedApprovedAmountMinor: refund.approvedAmountMinor,
-          decisionNote: approvalNote.trim(),
+          decisionNote: values.approvalNote.trim(),
         }),
       })
       approveKeyRef.current = null
@@ -908,22 +1003,18 @@ export function RefundDetailView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not approve refund.")
-    } finally {
-      setBusy(false)
     }
   }
 
-  async function handleDecline(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleDecline(values: z.output<typeof refundDeclineFormSchema>) {
     setError(null)
     setMessage(null)
-    setBusy(true)
     try {
       const updated = await webApiFetch<RefundRequestView>(`/refunds/${refund.id}/decision`, {
         method: "POST",
         body: JSON.stringify({
           action: "decline",
-          decisionNote: declineNote.trim(),
+          decisionNote: values.declineNote.trim(),
         }),
       })
       setRefund(updated)
@@ -931,15 +1022,13 @@ export function RefundDetailView({
       router.refresh()
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not decline refund.")
-    } finally {
-      setBusy(false)
     }
   }
 
   async function handleReconcile() {
     setError(null)
     setMessage(null)
-    setBusy(true)
+    setReconcileBusy(true)
     try {
       const updated = await webApiFetch<RefundRequestView>(`/refunds/${refund.id}/decision`, {
         method: "POST",
@@ -954,13 +1043,13 @@ export function RefundDetailView({
     } catch (err) {
       setError(err instanceof WebApiError ? err.message : "Could not reconcile refund.")
     } finally {
-      setBusy(false)
+      setReconcileBusy(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      <div className="space-y-6">
+      <div className="flex flex-col gap-6">
         {error ? (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -974,240 +1063,261 @@ export function RefundDetailView({
           </div>
         ) : null}
 
-        <section className="rounded-xl border border-border bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-mono text-xs font-semibold text-muted-foreground">
-                {refund.reference} · Invoice{" "}
-                <Link href={`${base}/invoices/${refund.invoiceId}`} className="underline">
-                  {refund.invoiceNumber ?? refund.invoiceId}
-                </Link>
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-muted-foreground">
+                  {refund.reference} · Invoice{" "}
+                  <Link href={`${base}/invoices/${refund.invoiceId}`} className="underline">
+                    {refund.invoiceNumber ?? refund.invoiceId}
+                  </Link>
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-navy">
+                  {refund.companyName ?? "Customer"}
+                </h2>
+              </div>
+              <Badge
+                variant="outline"
+                className={`px-3 py-1 text-xs font-semibold capitalize ${refundStatusBadgeClass(refund.status)}`}
+              >
+                {refund.status.replace(/_/g, " ")}
+              </Badge>
+            </div>
+
+            <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Requested
+                </dt>
+                <dd className="mt-1 text-base font-bold text-navy">
+                  {formatMoney(refund.currency, refund.requestedAmountMinor)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Prepared amount
+                </dt>
+                <dd className="mt-1 text-base font-bold text-navy">
+                  {refund.approvedAmountMinor > 0
+                    ? formatMoney(refund.currency, refund.approvedAmountMinor)
+                    : "Pending"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Refunded
+                </dt>
+                <dd className="mt-1 text-base font-bold text-emerald-800">
+                  {formatMoney(refund.currency, refund.refundedMinor)}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-4 flex flex-col gap-2 border-t border-border pt-4 text-sm">
+              <p className="font-semibold text-navy">Reason</p>
+              <p className="text-muted-foreground">{refund.reason}</p>
+              {refund.decisionNote ? (
+                <p className="text-xs text-muted-foreground">
+                  <strong>Finance note:</strong> {refund.decisionNote}
+                </p>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-6">
+            <h3 className="text-base font-bold text-navy">Provider refund transactions</h3>
+            {refund.transactions.length === 0 ? (
+              <p className="mt-2 text-sm text-muted-foreground">
+                No provider refund disbursement executed yet.
               </p>
-              <h2 className="mt-1 text-xl font-bold text-navy">
-                {refund.companyName ?? "Customer"}
-              </h2>
-            </div>
-            <span
-              className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold capitalize ${refundStatusBadgeClass(refund.status)}`}
-            >
-              {refund.status.replace(/_/g, " ")}
-            </span>
-          </div>
-
-          <dl className="mt-5 grid gap-4 border-t border-border pt-4 text-sm sm:grid-cols-3">
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Requested
-              </dt>
-              <dd className="mt-1 text-base font-bold text-navy">
-                {formatMoney(refund.currency, refund.requestedAmountMinor)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Prepared amount
-              </dt>
-              <dd className="mt-1 text-base font-bold text-navy">
-                {refund.approvedAmountMinor > 0
-                  ? formatMoney(refund.currency, refund.approvedAmountMinor)
-                  : "Pending"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Refunded
-              </dt>
-              <dd className="mt-1 text-base font-bold text-emerald-800">
-                {formatMoney(refund.currency, refund.refundedMinor)}
-              </dd>
-            </div>
-          </dl>
-
-          <div className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
-            <p className="font-semibold text-navy">Reason</p>
-            <p className="text-muted-foreground">{refund.reason}</p>
-            {refund.decisionNote ? (
-              <p className="text-xs text-muted-foreground">
-                <strong>Finance note:</strong> {refund.decisionNote}
-              </p>
-            ) : null}
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-border bg-white p-6">
-          <h3 className="text-base font-bold text-navy">Provider refund transactions</h3>
-          {refund.transactions.length === 0 ? (
-            <p className="mt-2 text-sm text-muted-foreground">
-              No provider refund disbursement executed yet.
-            </p>
-          ) : (
-            <div className="mt-4 divide-y divide-border">
-              {refund.transactions.map((tx) => (
-                <div
-                  key={tx.id}
-                  className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div>
-                    <p className="font-mono text-xs font-bold text-navy">
-                      {tx.reference} · {formatMoney(tx.currency, tx.amountMinor)} ({tx.status})
-                    </p>
+            ) : (
+              <div className="mt-4 divide-y divide-border">
+                {refund.transactions.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div>
+                      <p className="font-mono text-xs font-bold text-navy">
+                        {tx.reference} · {formatMoney(tx.currency, tx.amountMinor)} ({tx.status})
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {tx.provider} ({tx.providerAccountId})
+                        {tx.providerRefundId ? ` · Provider ref ${tx.providerRefundId}` : ""}
+                      </p>
+                      {tx.failureMessage ? (
+                        <p className="text-xs text-red-800">{tx.failureMessage}</p>
+                      ) : null}
+                    </div>
                     <p className="text-xs text-muted-foreground">
-                      {tx.provider} ({tx.providerAccountId})
-                      {tx.providerRefundId ? ` · Provider ref ${tx.providerRefundId}` : ""}
+                      {formatDateTime(tx.settledAt ?? tx.createdAt)}
                     </p>
-                    {tx.failureMessage ? (
-                      <p className="text-xs text-red-800">{tx.failureMessage}</p>
-                    ) : null}
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {formatDateTime(tx.settledAt ?? tx.createdAt)}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
-      <aside aria-label="Refund actions" className="space-y-6">
+      <aside aria-label="Refund actions" className="flex flex-col gap-6">
         {canManageFinance && preparedByCurrentUser && refund.status === "under_review" ? (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-950">
-            <p className="font-bold">Two-person approval enforced</p>
-            <p className="mt-1">
-              You prepared this refund amount. A different finance lead must sign in to approve and
-              execute disbursement.
-            </p>
-          </div>
+          <Card className="border-amber-200 bg-amber-50">
+            <CardContent className="p-5 text-xs text-amber-950">
+              <p className="font-bold">Two-person approval enforced</p>
+              <p className="mt-1">
+                You prepared this refund amount. A different finance lead must sign in to approve
+                and execute disbursement.
+              </p>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canApprove ? (
-          <form
-            onSubmit={handleApprove}
-            className="space-y-4 rounded-xl border border-emerald-200 bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Approve &amp; execute refund</h3>
-            <p className="text-xs text-muted-foreground">
-              Locked amount:{" "}
-              <strong>{formatMoney(refund.currency, refund.approvedAmountMinor)}</strong>. Distinct
-              second finance approver check is enforced on the server.
-            </p>
-            <label className="block text-sm font-semibold text-navy">
-              Approval note
-              <textarea
-                required
-                minLength={3}
-                rows={2}
-                value={approvalNote}
-                onChange={(e) => setApprovalNote(e.target.value)}
-                placeholder="Verified customer overpayment and ledger balance."
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              {busy
-                ? "Executing..."
-                : `Approve refund ${formatMoney(refund.currency, refund.approvedAmountMinor)}`}
-            </button>
-          </form>
+          <Card className="border-emerald-200">
+            <CardContent className="p-5">
+              <form
+                onSubmit={(event) => void approveForm.handleSubmit(handleApprove)(event)}
+                className="flex flex-col gap-4"
+              >
+                <h3 className="text-base font-bold text-navy">Approve &amp; execute refund</h3>
+                <p className="text-xs text-muted-foreground">
+                  Locked amount:{" "}
+                  <strong>{formatMoney(refund.currency, refund.approvedAmountMinor)}</strong>.
+                  Distinct second finance approver check is enforced on the server.
+                </p>
+                <FormTextareaField
+                  control={approveForm.control}
+                  name="approvalNote"
+                  required
+                  rows={2}
+                  label="Approval note"
+                  placeholder="Verified customer overpayment and ledger balance."
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="bg-surface"
+                />
+                <Button
+                  type="submit"
+                  disabled={busy}
+                  className="h-11 w-full bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-800"
+                >
+                  {busy
+                    ? "Executing..."
+                    : `Approve refund ${formatMoney(refund.currency, refund.approvedAmountMinor)}`}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canPrepare ? (
-          <form
-            onSubmit={handlePrepare}
-            className="space-y-4 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Prepare refund amount</h3>
-            <label className="block text-sm font-semibold text-navy">
-              Approved amount ({refund.currency})
-              <input
-                type="number"
-                step={getCurrencyMajorStep(refund.currency)}
-                min="0"
-                required
-                value={prepareMajor}
-                onChange={(e) => setPrepareMajor(e.target.value)}
-                className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-navy">
-              Preparation note
-              <textarea
-                required
-                minLength={3}
-                rows={2}
-                value={prepareNote}
-                onChange={(e) => setPrepareNote(e.target.value)}
-                placeholder="Confirmed eligible settlement for refund review."
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-navy px-4 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              Prepare for second approval
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={prepareForm.handleSubmit(handlePrepare)}
+                className="flex flex-col gap-4"
+              >
+                <h3 className="text-base font-bold text-navy">Prepare refund amount</h3>
+                <FormTextField
+                  control={prepareForm.control}
+                  name="prepareMajor"
+                  type="number"
+                  step={getCurrencyMajorStep(refund.currency)}
+                  min="0"
+                  valueAsNumber={false}
+                  label={`Approved amount (${refund.currency})`}
+                  required
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="h-11 bg-surface"
+                />
+                <FormTextareaField
+                  control={prepareForm.control}
+                  name="prepareNote"
+                  required
+                  rows={2}
+                  label="Preparation note"
+                  placeholder="Confirmed eligible settlement for refund review."
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="bg-surface"
+                />
+                <Button
+                  type="submit"
+                  variant="navy"
+                  disabled={busy}
+                  className="h-11 w-full text-sm font-semibold"
+                >
+                  Prepare for second approval
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canReconcile ? (
-          <div className="space-y-3 rounded-xl border border-border bg-white p-5">
-            <h3 className="text-base font-bold text-navy">Reconcile provider refund</h3>
-            {needsReference && (
-              <label className="block text-sm font-semibold text-navy">
-                Provider refund reference
-                <input
-                  value={providerRefundId}
-                  onChange={(event) => setProviderRefundId(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm font-normal text-navy"
-                />
-                <span className="mt-1 block text-xs font-normal">
-                  Use the reference from the original merchant account. Verification will not issue
-                  another refund.
-                </span>
-              </label>
-            )}
-            <button
-              type="button"
-              disabled={busy || (needsReference && !providerRefundId.trim())}
-              onClick={handleReconcile}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-navy bg-surface px-4 text-sm font-semibold text-navy"
-            >
-              Reconcile with provider
-            </button>
-          </div>
+          <Card>
+            <CardContent className="flex flex-col gap-3 p-5">
+              <h3 className="text-base font-bold text-navy">Reconcile provider refund</h3>
+              {needsReference ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="provider-refund-id" className="text-sm font-semibold text-navy">
+                    Provider refund reference
+                  </Label>
+                  <Input
+                    id="provider-refund-id"
+                    value={providerRefundId}
+                    onChange={(event) => setProviderRefundId(event.target.value)}
+                    className="h-11 bg-surface"
+                  />
+                  <span className="text-xs font-normal text-muted-foreground">
+                    Use the reference from the original merchant account. Verification will not
+                    issue another refund.
+                  </span>
+                </div>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || (needsReference && !providerRefundId.trim())}
+                onClick={handleReconcile}
+                className="h-11 w-full border-navy bg-surface text-sm font-semibold text-navy"
+              >
+                Reconcile with provider
+              </Button>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canDecline ? (
-          <form
-            onSubmit={handleDecline}
-            className="space-y-4 rounded-xl border border-border bg-white p-5"
-          >
-            <h3 className="text-base font-bold text-navy">Decline refund request</h3>
-            <label className="block text-sm font-semibold text-navy">
-              Decline reason
-              <textarea
-                required
-                minLength={3}
-                rows={2}
-                value={declineNote}
-                onChange={(e) => setDeclineNote(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-border bg-surface p-3 text-sm font-normal text-navy"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-red-300 bg-red-50 px-4 text-sm font-semibold text-red-900"
-            >
-              Decline refund
-            </button>
-          </form>
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={declineForm.handleSubmit(handleDecline)}
+                className="flex flex-col gap-4"
+              >
+                <h3 className="text-base font-bold text-navy">Decline refund request</h3>
+                <FormTextareaField
+                  control={declineForm.control}
+                  name="declineNote"
+                  required
+                  rows={2}
+                  label="Decline reason"
+                  labelClassName="text-sm font-semibold text-navy"
+                  className="bg-surface"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-11 w-full border-red-300 bg-red-50 text-sm font-semibold text-red-900 hover:bg-red-100"
+                >
+                  Decline refund
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
         ) : null}
       </aside>
     </div>
