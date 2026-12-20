@@ -2,7 +2,7 @@ import "server-only"
 
 import { getServerEnv } from "@/server/config/env"
 import { checkDatabaseConnection } from "@/server/infrastructure/db"
-import { logError } from "@/server/infrastructure/logger"
+import { createErrorReporter } from "@/server/infrastructure/error-reporter"
 import { getHello } from "@/server/modules/hello/application/get-hello"
 import type { Greeting } from "@/server/modules/hello/domain/greeting"
 import { systemGreetingClock } from "@/server/modules/hello/infrastructure/system-greeting-clock"
@@ -49,10 +49,13 @@ export async function getReadinessStatus(): Promise<ReadinessStatus> {
   }
 }
 
+const errorReporter = createErrorReporter()
+
 export function reportSystemError(message: string, requestId: string, error: unknown): void {
-  logError(message, {
+  errorReporter.captureException({
+    message,
     operation: "system",
     requestId,
-    error: error instanceof Error ? error.message : "Unknown error",
+    error,
   })
 }
