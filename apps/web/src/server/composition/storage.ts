@@ -1,11 +1,39 @@
+import { z } from "zod"
+
 import { getServerEnv } from "../config/env"
 import type { PrivateObjectStore } from "../modules/documents/application/ports"
 import { LocalPrivateObjectStore } from "../modules/documents/infrastructure/local-private-object-store"
 import { S3PrivateObjectStore } from "../modules/documents/infrastructure/s3-private-object-store"
 
+const storageAccountSchema = z.object({
+  accountId: z.string().trim().min(1),
+  bucket: z.string().trim().min(1).optional(),
+  region: z.string().trim().min(1),
+  endpoint: z.string().url().optional(),
+  accessKeyId: z.string().trim().min(1),
+  secretAccessKey: z.string().trim().min(1),
+})
+
+type StorageAccountConfig = z.infer<typeof storageAccountSchema>
+
+function loadAdditionalStorageAccounts(): readonly StorageAccountConfig[] {
+  const env = getServerEnv()
+  if (!env.STORAGE_ACCOUNTS_JSON) {
+    return []
+  }
+  const parsedJson = JSON.parse(env.STORAGE_ACCOUNTS_JSON) as unknown
+  return z.array(storageAccountSchema).parse(parsedJson)
+}
+
 export function getLocalTransferSigningSecret(): string {
   const env = getServerEnv()
-  return env.BETTER_AUTH_SECRET ?? "shipswift-local-storage-dev-secret"
+  if (env.BETTER_AUTH_SECRET) {
+    return env.BETTER_AUTH_SECRET
+  }
+  if (env.NODE_ENV === "production") {
+    throw new Error("BETTER_AUTH_SECRET is required in production to sign local object transfers.")
+  }
+  return "shipswift-local-storage-dev-secret"
 }
 
 export function createLocalObjectStore(bucketOverride?: string): LocalPrivateObjectStore {
@@ -40,6 +68,7 @@ export function createDefaultObjectStore(): PrivateObjectStore {
 
 export function resolveObjectStore(location: {
   readonly storageProvider: string
+  readonly storageAccountId?: string | null
   readonly bucket: string
 }): PrivateObjectStore {
   if (location.storageProvider === "local") {
@@ -48,6 +77,27 @@ export function resolveObjectStore(location: {
 
   if (location.storageProvider === "s3") {
     const env = getServerEnv()
+    const requestedAccountId = location.storageAccountId?.trim() || null
+    const activeAccountId = env.S3_ACCOUNT_ID?.trim() || "default"
+    if (requestedAccountId && requestedAccountId !== activeAccountId) {
+      const matched = loadAdditionalStorageAccounts().find(
+        (acct) => acct.accountId === requestedAccountId,
+      )
+      if (matched) {
+        return new S3PrivateObjectStore({
+          bucket: location.bucket || matched.bucket || env.S3_BUCKET || "shipswift",
+          region: matched.region,
+          endpoint: matched.endpoint,
+          accessKeyId: matched.accessKeyId,
+          secretAccessKey: matched.secretAccessKey,
+          accountId: matched.accountId,
+        })
+      }
+      throw new Error(
+        `Historical S3 storage account '${requestedAccountId}' is not configured in STORAGE_ACCOUNTS_JSON.`,
+      )
+    }
+
     if (!env.S3_REGION || !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY) {
       throw new Error("S3 credentials are required to access S3-stored document objects.")
     }
@@ -61,5 +111,5 @@ export function resolveObjectStore(location: {
     })
   }
 
-  return createDefaultObjectStore()
+  throw new Error(`Unsupported storage provider '${location.storageProvider}'.`)
 }
