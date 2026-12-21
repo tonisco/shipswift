@@ -390,8 +390,122 @@ describe("R5 payment gateway adapters & webhook signature verification", () => {
       })
       expect(parsed.paymentStatus).toBe("succeeded")
       expect(parsed.amountMinor).toBe(15000)
+
+      expect(() =>
+        gateway.verifyAndParseWebhook({
+          rawBody: "{bad json",
+          headers: new Headers({
+            "x-shipswift-payment-signature": signSandboxWebhook("{bad json", "sbx-secret-123"),
+          }),
+        }),
+      ).toThrow(/malformed|invalid/i)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
+  })
+
+  it("handles malformed JSON, canceled/abandoned events, refund webhooks, and missing Flutterwave currency cleanly", () => {
+    const stripe = new StripePaymentGateway({
+      secretKey: "sk_test_123",
+      webhookSecret: "whsec_stripe_123",
+      providerAccountId: "stripe_default",
+    })
+    const canceledPayload = JSON.stringify({
+      id: "evt_stripe_cancel",
+      type: "payment_intent.canceled",
+      data: {
+        object: {
+          id: "pi_1",
+          amount: 4200,
+          currency: "usd",
+          metadata: { paymentAttemptId: "att-1" },
+          last_payment_error: { message: "Canceled by user" },
+        },
+      },
+    })
+    const stripeTs = Math.floor(Date.now() / 1000)
+    const stripeSig = `t=${stripeTs},v1=${createHmac("sha256", "whsec_stripe_123").update(`${stripeTs}.${canceledPayload}`).digest("hex")}`
+    const parsedStripeCancel = stripe.verifyAndParseWebhook({
+      rawBody: canceledPayload,
+      headers: new Headers({ "stripe-signature": stripeSig }),
+    })
+    expect(parsedStripeCancel.paymentStatus).toBe("failed")
+
+    const paystack = new PaystackPaymentGateway({
+      secretKey: "sk_paystack_test",
+      providerAccountId: "paystack_default",
+    })
+    const badJson = "{not-json"
+    expect(() =>
+      paystack.verifyAndParseWebhook({
+        rawBody: badJson,
+        headers: new Headers({
+          "x-paystack-signature": createHmac("sha512", "sk_paystack_test")
+            .update(badJson)
+            .digest("hex"),
+        }),
+      }),
+    ).toThrow(/invalid/i)
+
+    const abandonedBody = JSON.stringify({
+      event: "charge.abandoned",
+      data: { reference: "ps_ref_1", amount: 5000, currency: "USD" },
+    })
+    const abandonedParsed = paystack.verifyAndParseWebhook({
+      rawBody: abandonedBody,
+      headers: new Headers({
+        "x-paystack-signature": createHmac("sha512", "sk_paystack_test")
+          .update(abandonedBody)
+          .digest("hex"),
+      }),
+    })
+    expect(abandonedParsed.paymentStatus).toBe("failed")
+    expect(abandonedParsed.externalEventId).toBe("charge.abandoned:ps_ref_1")
+
+    const refMissingBody = JSON.stringify({
+      event: "charge.abandoned",
+      data: { amount: 5000, currency: "USD" },
+    })
+    const refMissingParsed = paystack.verifyAndParseWebhook({
+      rawBody: refMissingBody,
+      headers: new Headers({
+        "x-paystack-signature": createHmac("sha512", "sk_paystack_test")
+          .update(refMissingBody)
+          .digest("hex"),
+      }),
+    })
+    expect(refMissingParsed.externalEventId).toMatch(/^charge\.abandoned:sha256:[0-9a-f]{24}$/)
+
+    const flutterwave = new FlutterwavePaymentGateway({
+      secretKey: "FLWSECK_TEST",
+      webhookHash: "flw_hash_secret",
+      providerAccountId: "flw_default",
+    })
+    const refundBody = JSON.stringify({
+      event: "refund.completed",
+      data: {
+        id: 7788,
+        refund_id: 7788,
+        amount: 25,
+        status: "completed",
+      },
+    })
+    const parsedFlwRefund = flutterwave.verifyAndParseWebhook({
+      rawBody: refundBody,
+      headers: new Headers({ "verif-hash": "flw_hash_secret" }),
+    })
+    expect(parsedFlwRefund.kind).toBe("refund")
+    expect(parsedFlwRefund.currency).toBeNull()
+    expect(parsedFlwRefund.externalEventId).toBe("refund.completed:7788")
+
+    const flwMissingIdBody = JSON.stringify({
+      event: "refund.completed",
+      data: { amount: 25, status: "completed" },
+    })
+    const flwMissingIdParsed = flutterwave.verifyAndParseWebhook({
+      rawBody: flwMissingIdBody,
+      headers: new Headers({ "verif-hash": "flw_hash_secret" }),
+    })
+    expect(flwMissingIdParsed.externalEventId).toMatch(/^refund\.completed:sha256:[0-9a-f]{24}$/)
   })
 })

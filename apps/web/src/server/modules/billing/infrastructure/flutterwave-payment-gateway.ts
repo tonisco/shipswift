@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 
 import { getCurrencyMinorDigits, minorToMajorInput } from "../../../../contracts/money"
-import { ConflictError, UnauthenticatedError } from "../../identity/domain/errors"
+import { ConflictError, UnauthenticatedError, ValidationError } from "../../identity/domain/errors"
 import type {
   GatewayCheckoutSessionResult,
   GatewayPaymentStatusResult,
@@ -120,19 +120,26 @@ export class FlutterwavePaymentGateway implements PaymentGateway {
       : `/transactions/verify_by_reference?tx_ref=${encodeURIComponent(input.providerSessionId)}`
     const data = await this.requestFlutterwave<Record<string, unknown>>(query, { method: "GET" })
     const rawStatus = String(data.status ?? "pending").toLowerCase()
-    const currency = typeof data.currency === "string" ? data.currency.toUpperCase() : "USD"
+    const currency = typeof data.currency === "string" ? data.currency.toUpperCase() : null
+    const mappedStatus =
+      rawStatus === "successful"
+        ? "succeeded"
+        : rawStatus === "failed" || rawStatus === "cancelled" || rawStatus === "canceled"
+          ? "failed"
+          : "pending"
 
     return {
-      status:
-        rawStatus === "successful" ? "succeeded" : rawStatus === "failed" ? "failed" : "pending",
+      status: mappedStatus,
       providerPaymentId: data.id !== undefined ? String(data.id) : input.providerPaymentId,
-      amountMinor: majorToMinor(data.amount, currency),
+      amountMinor: currency ? majorToMinor(data.amount, currency) : null,
       currency,
-      failureCode: rawStatus === "failed" ? "flutterwave_failed" : null,
+      failureCode: mappedStatus === "failed" ? "flutterwave_failed" : null,
       failureMessage:
-        typeof data.processor_response === "string" && rawStatus === "failed"
+        typeof data.processor_response === "string" && mappedStatus === "failed"
           ? data.processor_response
-          : null,
+          : mappedStatus === "failed"
+            ? "Flutterwave payment failed or was cancelled."
+            : null,
       settledAt: rawStatus === "successful" ? new Date() : null,
       rawPayload: data,
     }
@@ -163,7 +170,7 @@ export class FlutterwavePaymentGateway implements PaymentGateway {
     const status =
       statusRaw === "completed" || statusRaw === "succeeded"
         ? "succeeded"
-        : statusRaw === "failed"
+        : statusRaw === "failed" || statusRaw === "cancelled" || statusRaw === "canceled"
           ? "failed"
           : "pending"
 
@@ -195,7 +202,7 @@ export class FlutterwavePaymentGateway implements PaymentGateway {
     const status =
       statusRaw === "completed" || statusRaw === "succeeded"
         ? "succeeded"
-        : statusRaw === "failed"
+        : statusRaw === "failed" || statusRaw === "cancelled" || statusRaw === "canceled"
           ? "failed"
           : "pending"
     const currency = typeof data.currency === "string" ? data.currency.toUpperCase() : null
@@ -228,15 +235,29 @@ export class FlutterwavePaymentGateway implements PaymentGateway {
       throw new UnauthenticatedError("Invalid Flutterwave webhook hash.", "invalid_signature")
     }
 
-    const parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    } catch {
+      throw new ValidationError("Invalid Flutterwave webhook JSON.")
+    }
     const eventType = String(parsed.event ?? "")
     const data = (parsed.data as Record<string, unknown> | undefined) ?? {}
     const meta = (parsed.meta_data as Record<string, unknown> | undefined) ?? {}
-    const currency = typeof data.currency === "string" ? data.currency.toUpperCase() : "USD"
-    const externalEventId = String(parsed.id ?? `${eventType}:${String(data.id ?? Date.now())}`)
+    const currency = typeof data.currency === "string" ? data.currency.toUpperCase() : null
+    const payloadHash = createHash("sha256").update(input.rawBody).digest("hex").slice(0, 24)
+    const externalEventId = String(
+      parsed.id ?? `${eventType}:${String(data.id ?? `sha256:${payloadHash}`)}`,
+    )
 
     if (eventType === "charge.completed") {
       const statusRaw = String(data.status ?? "pending").toLowerCase()
+      const paymentStatus =
+        statusRaw === "successful"
+          ? "succeeded"
+          : statusRaw === "failed" || statusRaw === "cancelled" || statusRaw === "canceled"
+            ? "failed"
+            : "pending"
       return {
         provider: "flutterwave",
         externalEventId,
@@ -248,14 +269,65 @@ export class FlutterwavePaymentGateway implements PaymentGateway {
         refundRequestId: null,
         refundTransactionId: null,
         providerRefundId: null,
-        paymentStatus:
-          statusRaw === "successful" ? "succeeded" : statusRaw === "failed" ? "failed" : "pending",
-        amountMinor: majorToMinor(data.amount, currency),
+        paymentStatus,
+        amountMinor: currency ? majorToMinor(data.amount, currency) : null,
         currency,
-        failureCode: statusRaw === "failed" ? "flutterwave_failed" : null,
+        failureCode: paymentStatus === "failed" ? "flutterwave_failed" : null,
         failureMessage:
-          typeof data.processor_response === "string" && statusRaw === "failed"
+          typeof data.processor_response === "string" && paymentStatus === "failed"
             ? data.processor_response
+            : paymentStatus === "failed"
+              ? "Flutterwave payment failed or was cancelled."
+              : null,
+        occurredAt: new Date(),
+        rawPayload: parsed,
+      }
+    }
+
+    if (
+      eventType === "refund.completed" ||
+      eventType === "refund.failed" ||
+      eventType === "refund.cancelled"
+    ) {
+      const statusRaw = String(data.status ?? "").toLowerCase()
+      const refundStatus =
+        eventType === "refund.failed" ||
+        eventType === "refund.cancelled" ||
+        statusRaw === "failed" ||
+        statusRaw === "cancelled" ||
+        statusRaw === "canceled"
+          ? "failed"
+          : eventType === "refund.completed" ||
+              statusRaw === "completed" ||
+              statusRaw === "succeeded"
+            ? "succeeded"
+            : "pending"
+      const comment = String(data.comments ?? data.comment ?? "")
+      const linkedTxId =
+        typeof meta.refundTransactionId === "string"
+          ? meta.refundTransactionId
+          : (/^ShipSwift\/([0-9a-f-]{36})(?: |$)/i.exec(comment)?.[1] ?? null)
+
+      return {
+        provider: "flutterwave",
+        externalEventId,
+        eventType,
+        kind: "refund",
+        paymentAttemptId: typeof meta.paymentAttemptId === "string" ? meta.paymentAttemptId : null,
+        providerSessionId: null,
+        providerPaymentId: data.tx_id !== undefined ? String(data.tx_id) : null,
+        refundRequestId: typeof meta.refundRequestId === "string" ? meta.refundRequestId : null,
+        refundTransactionId: linkedTxId,
+        providerRefundId: data.id !== undefined ? String(data.id) : null,
+        refundStatus,
+        amountMinor: currency ? majorToMinor(data.amount_refunded ?? data.amount, currency) : null,
+        currency,
+        failureCode: refundStatus === "failed" ? "flutterwave_refund_failed" : null,
+        failureMessage:
+          refundStatus === "failed"
+            ? typeof data.processor_response === "string"
+              ? data.processor_response
+              : "Flutterwave refund failed."
             : null,
         occurredAt: new Date(),
         rawPayload: parsed,

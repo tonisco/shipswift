@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 
-import { ConflictError, UnauthenticatedError } from "../../identity/domain/errors"
+import { ConflictError, UnauthenticatedError, ValidationError } from "../../identity/domain/errors"
 import type {
   GatewayCheckoutSessionResult,
   GatewayPaymentStatusResult,
@@ -109,9 +109,13 @@ export class PaystackPaymentGateway implements PaymentGateway {
       `/transaction/verify/${encodeURIComponent(ref)}`,
       { method: "GET" },
     )
-    const rawStatus = String(data.status ?? "pending")
+    const rawStatus = String(data.status ?? "pending").toLowerCase()
     const mapped =
-      rawStatus === "success" ? "succeeded" : rawStatus === "failed" ? "failed" : "pending"
+      rawStatus === "success"
+        ? "succeeded"
+        : rawStatus === "failed" || rawStatus === "abandoned"
+          ? "failed"
+          : "pending"
 
     return {
       status: mapped,
@@ -209,15 +213,29 @@ export class PaystackPaymentGateway implements PaymentGateway {
       throw new UnauthenticatedError("Invalid Paystack webhook signature.", "invalid_signature")
     }
 
-    const parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    } catch {
+      throw new ValidationError("Invalid Paystack webhook JSON.")
+    }
     const eventType = String(parsed.event ?? "")
     const data = (parsed.data as Record<string, unknown> | undefined) ?? {}
     const metadata = (data.metadata as Record<string, unknown> | undefined) ?? {}
-    const externalEventId = String(
-      parsed.id ?? `${eventType}:${String(data.id ?? data.reference ?? Date.now())}`,
-    )
+    const payloadHash = createHash("sha256").update(input.rawBody).digest("hex").slice(0, 24)
+    const fallbackId = data.id ?? data.reference ?? `sha256:${payloadHash}`
+    const externalEventId = String(parsed.id ?? `${eventType}:${String(fallbackId)}`)
 
-    if (eventType === "charge.success" || eventType === "charge.failed") {
+    if (
+      eventType === "charge.success" ||
+      eventType === "charge.failed" ||
+      eventType === "charge.abandoned"
+    ) {
+      const dataStatus = String(data.status ?? "").toLowerCase()
+      const paymentStatus =
+        eventType === "charge.success" && dataStatus !== "abandoned" && dataStatus !== "failed"
+          ? "succeeded"
+          : "failed"
       return {
         provider: "paystack",
         externalEventId,
@@ -230,14 +248,16 @@ export class PaystackPaymentGateway implements PaymentGateway {
         refundRequestId: null,
         refundTransactionId: null,
         providerRefundId: null,
-        paymentStatus: eventType === "charge.success" ? "succeeded" : "failed",
+        paymentStatus,
         amountMinor: typeof data.amount === "number" ? data.amount : null,
         currency: typeof data.currency === "string" ? data.currency.toUpperCase() : null,
-        failureCode: eventType === "charge.failed" ? "charge_failed" : null,
+        failureCode: paymentStatus === "failed" ? "charge_failed" : null,
         failureMessage:
-          typeof data.gateway_response === "string" && eventType === "charge.failed"
+          typeof data.gateway_response === "string" && paymentStatus === "failed"
             ? data.gateway_response
-            : null,
+            : paymentStatus === "failed"
+              ? "Paystack payment failed or was abandoned."
+              : null,
         occurredAt: typeof data.paid_at === "string" ? new Date(data.paid_at) : new Date(),
         rawPayload: parsed,
       }

@@ -181,15 +181,26 @@ export class StripePaymentGateway implements PaymentGateway {
     const currency = typeof session.currency === "string" ? session.currency.toUpperCase() : null
 
     const mappedStatus =
-      paymentStatus === "paid" ? "succeeded" : sessionStatus === "expired" ? "expired" : "pending"
+      paymentStatus === "paid"
+        ? "succeeded"
+        : sessionStatus === "expired"
+          ? "expired"
+          : sessionStatus === "canceled" || sessionStatus === "cancelled"
+            ? "failed"
+            : "pending"
 
     return {
       status: mappedStatus,
       providerPaymentId: paymentIntent,
       amountMinor: amountTotal,
       currency,
-      failureCode: null,
-      failureMessage: mappedStatus === "expired" ? "Checkout session expired." : null,
+      failureCode: mappedStatus === "failed" ? "checkout_canceled" : null,
+      failureMessage:
+        mappedStatus === "expired"
+          ? "Checkout session expired."
+          : mappedStatus === "failed"
+            ? "Checkout session canceled."
+            : null,
       settledAt: mappedStatus === "succeeded" ? new Date() : null,
       rawPayload: session,
     }
@@ -228,7 +239,7 @@ export class StripePaymentGateway implements PaymentGateway {
     const mappedStatus =
       refund.status === "succeeded"
         ? "succeeded"
-        : refund.status === "failed"
+        : refund.status === "failed" || refund.status === "canceled"
           ? "failed"
           : "pending"
 
@@ -258,7 +269,11 @@ export class StripePaymentGateway implements PaymentGateway {
     )
     const statusRaw = String(refund.status ?? "pending")
     const status =
-      statusRaw === "succeeded" ? "succeeded" : statusRaw === "failed" ? "failed" : "pending"
+      statusRaw === "succeeded"
+        ? "succeeded"
+        : statusRaw === "failed" || statusRaw === "canceled"
+          ? "failed"
+          : "pending"
 
     return {
       providerRefundId: String(refund.id ?? ""),
@@ -344,7 +359,11 @@ export class StripePaymentGateway implements PaymentGateway {
       }
     }
 
-    if (eventType === "payment_intent.succeeded" || eventType === "payment_intent.payment_failed") {
+    if (
+      eventType === "payment_intent.succeeded" ||
+      eventType === "payment_intent.payment_failed" ||
+      eventType === "payment_intent.canceled"
+    ) {
       const errObj = dataObj.last_payment_error as { code?: string; message?: string } | undefined
       return {
         provider: "stripe",
@@ -373,8 +392,20 @@ export class StripePaymentGateway implements PaymentGateway {
       }
     }
 
-    if (eventType === "refund.created" || eventType === "refund.updated") {
-      const statusRaw = String(dataObj.status ?? "pending")
+    if (
+      eventType === "refund.created" ||
+      eventType === "refund.updated" ||
+      eventType === "refund.failed"
+    ) {
+      const statusRaw = String(
+        dataObj.status ?? (eventType === "refund.failed" ? "failed" : "pending"),
+      )
+      const refundStatus =
+        eventType === "refund.failed" || statusRaw === "failed" || statusRaw === "canceled"
+          ? "failed"
+          : statusRaw === "succeeded"
+            ? "succeeded"
+            : "pending"
       return {
         provider: "stripe",
         externalEventId,
@@ -390,8 +421,7 @@ export class StripePaymentGateway implements PaymentGateway {
         refundTransactionId:
           typeof metadata.refundTransactionId === "string" ? metadata.refundTransactionId : null,
         providerRefundId: typeof dataObj.id === "string" ? dataObj.id : null,
-        refundStatus:
-          statusRaw === "succeeded" ? "succeeded" : statusRaw === "failed" ? "failed" : "pending",
+        refundStatus,
         amountMinor: typeof dataObj.amount === "number" ? dataObj.amount : null,
         currency: typeof dataObj.currency === "string" ? dataObj.currency.toUpperCase() : null,
         failureCode: typeof dataObj.failure_reason === "string" ? dataObj.failure_reason : null,

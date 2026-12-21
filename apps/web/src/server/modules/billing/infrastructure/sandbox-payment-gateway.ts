@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
@@ -6,6 +6,7 @@ import {
   AuthorizationError,
   ConflictError,
   UnauthenticatedError,
+  ValidationError,
 } from "../../identity/domain/errors"
 import type {
   GatewayCheckoutSessionResult,
@@ -311,9 +312,17 @@ export class SandboxPaymentGateway implements PaymentGateway {
       throw new UnauthenticatedError("Invalid sandbox payment signature.", "invalid_signature")
     }
 
-    const parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(input.rawBody) as Record<string, unknown>
+    } catch {
+      throw new ValidationError("Invalid sandbox payment webhook JSON.")
+    }
     const eventType = String(parsed.eventType ?? "")
-    const externalEventId = String(parsed.externalEventId ?? randomUUID())
+    const externalEventId = String(
+      parsed.externalEventId ??
+        `sbx:${createHash("sha256").update(input.rawBody).digest("hex").slice(0, 24)}`,
+    )
 
     if (eventType.startsWith("refund.")) {
       const statusRaw = String(parsed.status ?? "pending")
