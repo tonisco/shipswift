@@ -365,7 +365,8 @@ export function selectEffectiveRateRuleVersion(
       .filter(
         (v) =>
           (v.status === "active" || (v.status === "superseded" && v.publishedAt !== null)) &&
-          v.effectiveFrom.getTime() <= asOfMs,
+          v.effectiveFrom.getTime() <= asOfMs &&
+          (!v.effectiveTo || v.effectiveTo.getTime() > asOfMs),
       )
       .sort(
         (a, b) =>
@@ -373,10 +374,7 @@ export function selectEffectiveRateRuleVersion(
           (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0) ||
           b.versionNumber - a.versionNumber,
       )[0]
-    if (
-      activeVersion &&
-      (!activeVersion.effectiveTo || activeVersion.effectiveTo.getTime() > asOfMs)
-    ) {
+    if (activeVersion) {
       return { rule, version: activeVersion }
     }
   }
@@ -658,6 +656,23 @@ export function escapeCsvCell(value: string | number | boolean | null | undefine
 }
 
 export function buildOperationsReportCsv(report: OperationsReportData): string {
+  const summaryRows = [
+    ["metric", "value"],
+    ["quote_requests_total", report.summary.quoteRequestsTotal],
+    ["quotes_issued_count", report.summary.quotesIssuedCount],
+    ["avg_request_to_offer_hours", report.summary.avgRequestToOfferHours ?? ""],
+    ["median_request_to_offer_hours", report.summary.medianRequestToOfferHours ?? ""],
+    ["bookings_confirmed_count", report.summary.bookingsConfirmedCount],
+    ["rejected_bookings_count", report.summary.rejectedBookingsCount],
+    ["avg_acceptance_to_confirmation_hours", report.summary.avgAcceptanceToConfirmationHours ?? ""],
+    ["shipment_count", report.summary.shipmentCount],
+    ["active_shipments_count", report.summary.activeShipmentsCount],
+    ["delivered_shipments_count", report.summary.deliveredShipmentsCount],
+    ["shipments_requiring_manual_correction", report.summary.shipmentsRequiringManualCorrection],
+    ["open_exceptions_count", report.summary.openExceptionsCount],
+    ["overdue_confirmation_exceptions_count", report.summary.overdueConfirmationExceptionsCount],
+  ].map((row) => row.map(escapeCsvCell).join(","))
+
   const headers = [
     "shipment_reference",
     "company",
@@ -673,6 +688,8 @@ export function buildOperationsReportCsv(report: OperationsReportData): string {
   ]
 
   const lines = [
+    ...summaryRows,
+    "",
     headers.join(","),
     ...report.shipmentRows.map((row) =>
       [

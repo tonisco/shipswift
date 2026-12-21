@@ -907,6 +907,7 @@ export class PrismaQuotesRepository implements QuotesRepository {
           ...(input.validUntil ? { validUntil: input.validUntil } : {}),
           ...(input.customerNote !== undefined ? { customerNote: input.customerNote } : {}),
           ...(input.internalNote !== undefined ? { internalNote: input.internalNote } : {}),
+          ...(amountsChanged || Boolean(input.currency) ? { rateRuleVersionId: null } : {}),
           ...(amountsChanged
             ? {
                 lossApprovalStatus: nextLossMaking ? "pending" : "not_required",

@@ -625,7 +625,10 @@ describe("R3 fulfilment integration flows", () => {
         openExceptionsCount: 1,
       })
       expect(report.shipmentRows[0]?.correctionReasons).toHaveLength(2)
-      expect(buildOperationsReportCsv(report).trim().split("\n")[1]?.split(",").at(-2)).toBe("1")
+      const opsCsvLines = buildOperationsReportCsv(report).trim().split("\n")
+      const shipHeaderIdx = opsCsvLines.findIndex((line) => line.startsWith("shipment_reference,"))
+      expect(shipHeaderIdx).toBeGreaterThan(0)
+      expect(opsCsvLines[shipHeaderIdx + 1]?.split(",").at(-2)).toBe("1")
       expect(
         (await admin.buildOperationsReport({ ...filters, service: "Air freight" })).summary
           .openExceptionsCount,

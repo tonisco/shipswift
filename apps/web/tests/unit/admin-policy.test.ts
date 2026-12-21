@@ -289,5 +289,73 @@ describe("R6 admin policy and domain logic", () => {
     expect(finCsv).toContain(
       "BK-123,SS-123,Lumen,Air freight,USD,10000,7500,2500,10000,7000,3000,500",
     )
+    expect(opsCsv).toContain("metric,value")
+    expect(opsCsv).toContain("quote_requests_total,1")
+  })
+
+  it("filters effective date window before selecting active rate rule version", () => {
+    const rule = {
+      id: "rule-1",
+      code: "AIR-NGB-LOS",
+      name: "Air Freight Ningbo to Lagos",
+      service: "Air freight",
+      originZone: "CN-NGB",
+      destinationZone: "NG-LOS",
+      carrierId: "carrier-1",
+      carrierName: "Skybridge",
+      status: "active",
+      activeVersionNumber: 2,
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
+      versions: [
+        {
+          id: "v2",
+          rateRuleId: "rule-1",
+          versionNumber: 2,
+          status: "active",
+          currency: "USD",
+          baseChargeMinor: 20000,
+          perKgMinor: 500,
+          minChargeMinor: 25000,
+          fuelSurchargeBps: 500,
+          estimatedMarginBps: 1500,
+          effectiveFrom: new Date("2027-01-01T00:00:00Z"),
+          effectiveTo: null,
+          notes: "Future increase",
+          createdById: "user-1",
+          publishedById: "user-1",
+          publishedAt: new Date("2026-12-01T00:00:00Z"),
+          createdAt: new Date("2026-12-01T00:00:00Z"),
+        },
+        {
+          id: "v1",
+          rateRuleId: "rule-1",
+          versionNumber: 1,
+          status: "active",
+          currency: "USD",
+          baseChargeMinor: 10000,
+          perKgMinor: 300,
+          minChargeMinor: 15000,
+          fuelSurchargeBps: 500,
+          estimatedMarginBps: 1500,
+          effectiveFrom: new Date("2026-01-01T00:00:00Z"),
+          effectiveTo: new Date("2026-12-31T23:59:59Z"),
+          notes: "Current year rate",
+          createdById: "user-1",
+          publishedById: "user-1",
+          publishedAt: new Date("2026-01-01T00:00:00Z"),
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+    } satisfies RateRuleView
+
+    const selected = selectEffectiveRateRuleVersion([rule], {
+      service: "Air freight",
+      originZone: "CN-NGB",
+      destinationZone: "NG-LOS",
+      carrierId: "carrier-1",
+      asOf: new Date("2026-06-15T12:00:00Z"),
+    })
+    expect(selected?.version.versionNumber).toBe(1)
   })
 })
