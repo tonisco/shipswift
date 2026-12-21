@@ -224,7 +224,11 @@ export interface AdminRepository {
   findReportExportById(exportId: string): Promise<{
     readonly scopedCompanyIds: readonly string[]
     readonly view: ReportExportView
+    readonly storageProvider: string | null
+    readonly storageAccountId: string | null
+    readonly bucket: string | null
     readonly storageKey: string | null
+    readonly sha256: string | null
   } | null>
   markReportExportExpired(exportId: string): Promise<void>
 }

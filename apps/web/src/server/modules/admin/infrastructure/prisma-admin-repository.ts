@@ -8,7 +8,7 @@ import {
 import { COMMUNICATIONS_EVENT_TYPES } from "../../communications/domain/email"
 import { DOCUMENT_EVENT_TYPES } from "../../documents/domain/document"
 import { FULFILMENT_EVENT_TYPES } from "../../fulfilment/domain/fulfilment"
-import { ConflictError, NotFoundError } from "../../identity/domain/errors"
+import { ConflictError, NotFoundError, ValidationError } from "../../identity/domain/errors"
 import { QUOTES_EVENT_TYPES } from "../../quotes/domain/quote"
 import { SUPPORT_EVENT_TYPES } from "../../support/domain/support"
 import type {
@@ -343,6 +343,32 @@ function outboxTypesForProvider(providerKey: string): readonly string[] | null {
   }
 }
 
+async function assertCarrierActiveAndSupportsService(
+  tx: Prisma.TransactionClient,
+  carrierId: string | null,
+  service: string,
+): Promise<void> {
+  if (!carrierId) return
+  const carrier = await tx.carrier.findUnique({
+    where: { id: carrierId },
+    select: { id: true, status: true, service: true },
+  })
+  if (!carrier) {
+    throw new NotFoundError("Assigned carrier was not found.")
+  }
+  if (carrier.status !== "active") {
+    throw new ConflictError(
+      "Assigned carrier is inactive and cannot be used for active routing.",
+      "carrier_inactive",
+    )
+  }
+  if (carrier.service !== service) {
+    throw new ValidationError(`Carrier does not support service '${service}'.`, {
+      carrierId: [`Select a carrier operating ${service}.`],
+    })
+  }
+}
+
 export class PrismaAdminRepository implements AdminRepository {
   async listRateRules(filters?: {
     readonly service?: string
@@ -381,12 +407,7 @@ export class PrismaAdminRepository implements AdminRepository {
           "duplicate_rate_rule_code",
         )
       }
-      if (input.carrierId) {
-        const carrier = await tx.carrier.findUnique({ where: { id: input.carrierId } })
-        if (!carrier) {
-          throw new NotFoundError("Assigned carrier was not found.")
-        }
-      }
+      await assertCarrierActiveAndSupportsService(tx, input.carrierId, input.service)
 
       const now = new Date()
       const created = await tx.rateRule.create({
@@ -519,6 +540,14 @@ export class PrismaAdminRepository implements AdminRepository {
         }
       }
 
+      if (
+        input.activateNewVersion ||
+        input.publishVersionNumber !== undefined ||
+        nextStatus === "active"
+      ) {
+        await assertCarrierActiveAndSupportsService(tx, existing.carrierId, existing.service)
+      }
+
       const updated = await tx.rateRule.update({
         where: { id: existing.id },
         data: {
@@ -585,12 +614,7 @@ export class PrismaAdminRepository implements AdminRepository {
           "duplicate_service_area_code",
         )
       }
-      if (input.carrierId) {
-        const carrier = await tx.carrier.findUnique({ where: { id: input.carrierId } })
-        if (!carrier) {
-          throw new NotFoundError("Assigned carrier was not found.")
-        }
-      }
+      await assertCarrierActiveAndSupportsService(tx, input.carrierId, input.service)
       const created = await tx.serviceArea.create({
         data: {
           code: input.code,
@@ -633,11 +657,17 @@ export class PrismaAdminRepository implements AdminRepository {
       if (!existing) {
         throw new NotFoundError("Service area not found.")
       }
-      if (input.carrierId) {
-        const carrier = await tx.carrier.findUnique({ where: { id: input.carrierId } })
-        if (!carrier) {
-          throw new NotFoundError("Assigned carrier was not found.")
-        }
+      const effectiveCarrierId =
+        input.carrierId !== undefined ? input.carrierId : existing.carrierId
+      const effectiveService = input.service ?? existing.service
+      const effectiveStatus = input.status ?? existing.status
+      if (
+        effectiveCarrierId &&
+        (input.carrierId !== undefined ||
+          input.service !== undefined ||
+          effectiveStatus === "active")
+      ) {
+        await assertCarrierActiveAndSupportsService(tx, effectiveCarrierId, effectiveService)
       }
 
       const nextMin = input.leadTimeMinDays ?? existing.leadTimeMinDays
@@ -988,8 +1018,8 @@ export class PrismaAdminRepository implements AdminRepository {
         status: row.status,
         attempts: 1,
         failedAttempts: row.status === "failed" ? 1 : 0,
-        lastError: null,
-        retryable: false,
+        lastError: row.status === "failed" ? "Webhook processing failed; review and retry." : null,
+        retryable: connection.providerKey === "carrier_webhook" && row.status === "failed",
         occurredAt: row.receivedAt,
         processedAt: row.processedAt,
         payloadSummary: sanitizeIntegrationPayload(row.payload),
@@ -1017,7 +1047,114 @@ export class PrismaAdminRepository implements AdminRepository {
 
       const event = await tx.outboxEvent.findUnique({ where: { id: input.eventId } })
       if (!event) {
-        throw new NotFoundError("Integration outbox event not found.")
+        const webhook = await tx.webhookEvent.findUnique({ where: { id: input.eventId } })
+        if (!webhook) {
+          throw new NotFoundError("Integration outbox or webhook event not found.")
+        }
+        if (
+          connection.providerKey !== "carrier_webhook" ||
+          !webhook.provider.startsWith("carrier:")
+        ) {
+          throw new ConflictError(
+            "Only failed carrier webhook events can be retried through this endpoint.",
+            "integration_event_mismatch",
+          )
+        }
+        const claimWebhook = await tx.webhookEvent.updateMany({
+          where: { id: webhook.id, status: "failed" },
+          data: { status: "received", processedAt: null },
+        })
+        if (claimWebhook.count !== 1) {
+          throw new ConflictError(
+            "Only failed carrier webhook events can be queued for retry.",
+            "event_not_retryable",
+          )
+        }
+
+        const originalOutbox = await tx.outboxEvent.findFirst({
+          where: {
+            aggregateType: "webhook_event",
+            aggregateId: webhook.id,
+            eventType: ADMIN_EVENT_TYPES.PROCESS_CARRIER_WEBHOOK,
+          },
+          orderBy: [{ createdAt: "desc" }],
+        })
+        const rawPayload =
+          webhook.payload && typeof webhook.payload === "object" && !Array.isArray(webhook.payload)
+            ? (webhook.payload as Record<string, unknown>)
+            : {}
+        const fallbackPayload: Prisma.InputJsonValue = {
+          externalEventId: webhook.externalEventId,
+          eventType: webhook.eventType,
+          shipmentReference:
+            typeof rawPayload.shipmentReference === "string"
+              ? rawPayload.shipmentReference
+              : undefined,
+          bookingReference:
+            typeof rawPayload.bookingReference === "string"
+              ? rawPayload.bookingReference
+              : undefined,
+          carrierReference:
+            typeof rawPayload.carrierReference === "string"
+              ? rawPayload.carrierReference
+              : undefined,
+          status: typeof rawPayload.status === "string" ? rawPayload.status : undefined,
+          title: typeof rawPayload.title === "string" ? rawPayload.title : undefined,
+          location: typeof rawPayload.location === "string" ? rawPayload.location : undefined,
+          notes: typeof rawPayload.notes === "string" ? rawPayload.notes : undefined,
+          occurredAt:
+            typeof rawPayload.occurredAt === "string"
+              ? rawPayload.occurredAt
+              : webhook.receivedAt.toISOString(),
+          carrierId: webhook.provider.replace(/^carrier:/, ""),
+          requestId: input.requestId,
+          webhookId: webhook.id,
+        }
+
+        await tx.outboxEvent.create({
+          data: {
+            eventType: ADMIN_EVENT_TYPES.PROCESS_CARRIER_WEBHOOK,
+            aggregateType: "webhook_event",
+            aggregateId: webhook.id,
+            payload: (originalOutbox?.payload ?? fallbackPayload) as Prisma.InputJsonValue,
+          },
+        })
+
+        const updatedWebhook = await tx.webhookEvent.findUniqueOrThrow({
+          where: { id: webhook.id },
+        })
+        await tx.auditEvent.create({
+          data: {
+            actorId: input.actorId,
+            action: "admin.integration_event_retried",
+            resourceType: "webhook_event",
+            resourceId: updatedWebhook.id,
+            requestId: input.requestId,
+            metadata: {
+              providerKey: connection.providerKey,
+              provider: updatedWebhook.provider,
+              eventType: updatedWebhook.eventType,
+              reason: input.reason ?? null,
+            },
+          },
+        })
+
+        return {
+          id: updatedWebhook.id,
+          source: "webhook",
+          providerKey: updatedWebhook.provider,
+          eventType: updatedWebhook.eventType,
+          aggregateType: "webhook_event",
+          aggregateId: updatedWebhook.externalEventId,
+          status: updatedWebhook.status,
+          attempts: 1,
+          failedAttempts: 0,
+          lastError: null,
+          retryable: false,
+          occurredAt: updatedWebhook.receivedAt,
+          processedAt: updatedWebhook.processedAt,
+          payloadSummary: sanitizeIntegrationPayload(updatedWebhook.payload),
+        }
       }
 
       const allowedTypes = outboxTypesForProvider(connection.providerKey)
@@ -1119,10 +1256,12 @@ export class PrismaAdminRepository implements AdminRepository {
     const provider = `carrier:${input.carrierSlug.trim().toLowerCase()}`
     return prisma.$transaction(async (tx) => {
       const { rawPayload, requestId, carrierSlug, occurredAt, ...fields } = input
+      const providerAccountId = "default"
       const inserted = await tx.webhookEvent.createMany({
         data: [
           {
             provider,
+            providerAccountId,
             externalEventId: input.externalEventId,
             eventType: input.eventType,
             payload: sanitizeIntegrationPayload(rawPayload) as Prisma.InputJsonValue,
@@ -1132,7 +1271,13 @@ export class PrismaAdminRepository implements AdminRepository {
         skipDuplicates: true,
       })
       const webhookRow = await tx.webhookEvent.findUniqueOrThrow({
-        where: { provider_externalEventId: { provider, externalEventId: input.externalEventId } },
+        where: {
+          provider_providerAccountId_externalEventId: {
+            provider,
+            providerAccountId,
+            externalEventId: input.externalEventId,
+          },
+        },
       })
       if (!inserted.count)
         return { deduplicated: true, webhookEventId: webhookRow.id, shipmentId: null }
@@ -1262,6 +1407,8 @@ export class PrismaAdminRepository implements AdminRepository {
             service: true,
             status: true,
             reference: true,
+            replacesBookingId: true,
+            createdAt: true,
             confirmedAt: true,
             quoteAcceptance: { select: { acceptedAt: true } },
           },
@@ -1347,26 +1494,24 @@ export class PrismaAdminRepository implements AdminRepository {
     let confirmLatencyCount = 0
     let bookingsConfirmedCount = 0
     for (const booking of bookings) {
+      const startAt = booking.replacesBookingId
+        ? booking.createdAt
+        : booking.quoteAcceptance.acceptedAt
       if (booking.status === "awaiting_carrier_confirmation")
         openBookings.push({
           reference: booking.reference,
-          ageHours: ageHours(booking.quoteAcceptance.acceptedAt),
+          ageHours: ageHours(startAt),
         })
       if (booking.confirmedAt) {
         bookingsConfirmedCount += 1
       }
-      if (
-        booking.confirmedAt &&
-        booking.quoteAcceptance?.acceptedAt &&
-        booking.confirmedAt.getTime() >= booking.quoteAcceptance.acceptedAt.getTime()
-      ) {
-        confirmLatencyMs +=
-          booking.confirmedAt.getTime() - booking.quoteAcceptance.acceptedAt.getTime()
+      if (booking.confirmedAt && startAt && booking.confirmedAt.getTime() >= startAt.getTime()) {
+        confirmLatencyMs += booking.confirmedAt.getTime() - startAt.getTime()
         confirmLatencyCount += 1
       }
     }
 
-    const correctionTypes = new Set(["intake_rejection", "delivery_exception"])
+    const correctionTypes = new Set(["intake_rejection", "delivery_exception", "missed_pickup"])
     const serviceBuckets = new Map<
       string,
       {
@@ -1413,7 +1558,7 @@ export class PrismaAdminRepository implements AdminRepository {
       }
 
       const openExceptionCount = shipment.exceptions.filter(
-        (item) => item.status !== "resolved",
+        (item) => item.status === "open" || item.status === "in_progress",
       ).length
       const correctionReasons = [
         ...new Set(
@@ -1573,7 +1718,12 @@ export class PrismaAdminRepository implements AdminRepository {
           },
         }),
         prisma.booking.findMany({
-          where: { ...scope, ...service, createdAt: createdAtFilter },
+          where: {
+            ...scope,
+            ...service,
+            status: { notIn: ["rejected", "cancelled"] },
+            createdAt: createdAtFilter,
+          },
           include: {
             company: { select: { name: true } },
             shipment: { select: { reference: true } },
@@ -1825,7 +1975,11 @@ export class PrismaAdminRepository implements AdminRepository {
     return {
       scopedCompanyIds: row.scopedCompanyIds,
       view: mapReportExport(row),
+      storageProvider: row.storageProvider,
+      storageAccountId: row.storageAccountId,
+      bucket: row.bucket,
       storageKey: row.storageKey,
+      sha256: row.sha256,
     }
   }
 

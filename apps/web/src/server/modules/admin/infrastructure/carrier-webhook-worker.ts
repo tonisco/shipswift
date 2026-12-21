@@ -70,8 +70,19 @@ export async function processCarrierWebhook(payload: unknown): Promise<void> {
     ])
     return
   }
-  await db.webhookEvent.updateMany({
-    where: { id: event.id, status: "received" },
-    data: { status: "processed", processedAt: new Date() },
-  })
+  const processedAt = new Date()
+  await db.$transaction([
+    db.webhookEvent.updateMany({
+      where: { id: event.id, status: "received" },
+      data: { status: "processed", processedAt },
+    }),
+    db.integrationConnection.updateMany({
+      where: { providerKey: "carrier_webhook" },
+      data: {
+        healthStatus: "healthy",
+        lastErrorSummary: null,
+        lastEventAt: processedAt,
+      },
+    }),
+  ])
 }

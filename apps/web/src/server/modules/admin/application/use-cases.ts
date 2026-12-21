@@ -1,5 +1,14 @@
-import { type ActorSessionContext, isStaffRole } from "../../identity/domain/access"
-import { AuthorizationError, ConflictError, NotFoundError } from "../../identity/domain/errors"
+import {
+  type ActorSessionContext,
+  assertSessionAssured,
+  isStaffRole,
+} from "../../identity/domain/access"
+import {
+  AuthorizationError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from "../../identity/domain/errors"
 import {
   assertConfigAdminActor,
   assertFinanceReportActor,
@@ -26,6 +35,36 @@ import {
 } from "../domain/admin"
 import type { AdminRepository, AdminTestEmailSender } from "./ports"
 
+function paginateById<T extends { readonly id: string }>(
+  items: readonly T[],
+  options?: { readonly limit?: number; readonly cursor?: string },
+): { readonly items: readonly T[]; readonly nextCursor: string | null } {
+  const limit = Math.min(Math.max(options?.limit ?? 50, 1), 100)
+  let startIndex = 0
+  if (options?.cursor) {
+    try {
+      const parsed = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")) as {
+        id?: string
+      }
+      if (!parsed || typeof parsed.id !== "string" || parsed.id.length === 0) {
+        throw new Error("bad")
+      }
+      const idx = items.findIndex((item) => item.id === parsed.id)
+      startIndex = idx >= 0 ? idx + 1 : 0
+    } catch {
+      throw new ValidationError("Invalid pagination cursor.")
+    }
+  }
+  const pageItems = items.slice(startIndex, startIndex + limit)
+  const hasMore = startIndex + limit < items.length
+  const last = pageItems[pageItems.length - 1]
+  const nextCursor =
+    hasMore && last
+      ? Buffer.from(JSON.stringify({ id: last.id }), "utf8").toString("base64url")
+      : null
+  return { items: pageItems, nextCursor }
+}
+
 export async function listRateRulesForAdmin(
   repo: AdminRepository,
   actor: ActorSessionContext | null,
@@ -33,6 +72,21 @@ export async function listRateRulesForAdmin(
 ): Promise<readonly RateRuleView[]> {
   assertConfigAdminActor(actor)
   return repo.listRateRules(filters)
+}
+
+export async function listRateRulesPageForAdmin(
+  repo: AdminRepository,
+  actor: ActorSessionContext | null,
+  options?: {
+    readonly service?: string
+    readonly status?: RateRuleStatus
+    readonly limit?: number
+    readonly cursor?: string
+  },
+): Promise<{ readonly items: readonly RateRuleView[]; readonly nextCursor: string | null }> {
+  assertConfigAdminActor(actor)
+  const items = await repo.listRateRules({ service: options?.service, status: options?.status })
+  return paginateById(items, { limit: options?.limit, cursor: options?.cursor })
 }
 
 export async function createRateRuleForAdmin(
@@ -163,14 +217,11 @@ export async function previewRateRuleQuoteForStaff(
 }
 
 function assertConfigOrOpsActor(actor: ActorSessionContext | null): ActorSessionContext {
-  try {
-    return assertConfigAdminActor(actor)
-  } catch (err) {
-    if (err instanceof AuthorizationError && actor?.staffRole === "operations") {
-      return actor
-    }
-    throw err
+  const assured = assertSessionAssured(actor)
+  if (assured.staffRole !== "config_admin" && assured.staffRole !== "operations") {
+    throw new AuthorizationError("Config administrator or operations permission is required.")
   }
+  return assured
 }
 
 export async function listServiceAreasForAdmin(
@@ -180,6 +231,21 @@ export async function listServiceAreasForAdmin(
 ): Promise<readonly ServiceAreaView[]> {
   assertConfigAdminActor(actor)
   return repo.listServiceAreas(filters)
+}
+
+export async function listServiceAreasPageForAdmin(
+  repo: AdminRepository,
+  actor: ActorSessionContext | null,
+  options?: {
+    readonly service?: string
+    readonly status?: ServiceAreaStatus
+    readonly limit?: number
+    readonly cursor?: string
+  },
+): Promise<{ readonly items: readonly ServiceAreaView[]; readonly nextCursor: string | null }> {
+  assertConfigAdminActor(actor)
+  const items = await repo.listServiceAreas({ service: options?.service, status: options?.status })
+  return paginateById(items, { limit: options?.limit, cursor: options?.cursor })
 }
 
 export async function createServiceAreaForAdmin(
@@ -266,6 +332,19 @@ export async function listNotificationTemplatesForAdmin(
   return repo.listNotificationTemplates()
 }
 
+export async function listNotificationTemplatesPageForAdmin(
+  repo: AdminRepository,
+  actor: ActorSessionContext | null,
+  options?: { readonly limit?: number; readonly cursor?: string },
+): Promise<{
+  readonly items: readonly NotificationTemplateView[]
+  readonly nextCursor: string | null
+}> {
+  assertConfigAdminActor(actor)
+  const items = await repo.listNotificationTemplates()
+  return paginateById(items, options)
+}
+
 export async function updateNotificationTemplateForAdmin(
   repo: AdminRepository,
   actor: ActorSessionContext | null,
@@ -329,6 +408,12 @@ export async function sendNotificationTemplateTestForAdmin(
   const template = await repo.findNotificationTemplateById(templateId)
   if (!template) {
     throw new NotFoundError("Notification template not found.")
+  }
+  if (template.status === "archived") {
+    throw new ConflictError(
+      "Archived notification templates cannot be test-sent.",
+      "template_archived",
+    )
   }
 
   const targetVersionNumber = input.versionNumber ?? template.activeVersionNumber
@@ -502,6 +587,15 @@ export async function listReportExportsForStaff(
   })
 }
 
+export async function listReportExportsPageForStaff(
+  repo: AdminRepository,
+  actor: ActorSessionContext | null,
+  options?: { readonly reportType?: ReportType; readonly limit?: number; readonly cursor?: string },
+): Promise<{ readonly items: readonly ReportExportView[]; readonly nextCursor: string | null }> {
+  const items = await listReportExportsForStaff(repo, actor, options?.reportType, 100)
+  return paginateById(items, { limit: options?.limit ?? 25, cursor: options?.cursor })
+}
+
 export async function createReportExportForStaff(
   repo: AdminRepository,
   actor: ActorSessionContext | null,
@@ -547,14 +641,25 @@ export async function getReportExportForStaff(
   exportId: string,
 ): Promise<{
   readonly view: ReportExportView
+  readonly storageProvider: string | null
+  readonly storageAccountId: string | null
+  readonly bucket: string | null
   readonly storageKey: string | null
+  readonly sha256: string | null
 }> {
+  const assured = assertSessionAssured(actor)
+  if (assured.staffRole !== "operations" && assured.staffRole !== "finance") {
+    throw new AuthorizationError(
+      "Operations or finance staff permission is required for report exports.",
+    )
+  }
+
   const found = await repo.findReportExportById(exportId)
   if (!found) {
     throw new NotFoundError("Report export not found.")
   }
 
-  const staff = assertReportExportActor(actor, found.view.reportType)
+  const staff = assertReportExportActor(assured, found.view.reportType)
   if (
     !found.scopedCompanyIds.length ||
     !found.scopedCompanyIds.every((id) => staff.staffAssignedCompanyIds.includes(id))
@@ -566,11 +671,22 @@ export async function getReportExportForStaff(
     await repo.markReportExportExpired(exportId)
     return {
       view: { ...found.view, status: "expired", downloadPath: null },
+      storageProvider: found.storageProvider,
+      storageAccountId: found.storageAccountId,
+      bucket: found.bucket,
       storageKey: found.storageKey,
+      sha256: found.sha256,
     }
   }
 
-  return { view: found.view, storageKey: found.storageKey }
+  return {
+    view: found.view,
+    storageProvider: found.storageProvider,
+    storageAccountId: found.storageAccountId,
+    bucket: found.bucket,
+    storageKey: found.storageKey,
+    sha256: found.sha256,
+  }
 }
 
 export async function assertReportExportDownloadableForStaff(
@@ -579,7 +695,11 @@ export async function assertReportExportDownloadableForStaff(
   exportId: string,
 ): Promise<{
   readonly view: ReportExportView
+  readonly storageProvider: string | null
+  readonly storageAccountId: string | null
+  readonly bucket: string | null
   readonly storageKey: string
+  readonly sha256: string | null
 }> {
   const found = await getReportExportForStaff(repo, actor, exportId)
   if (found.view.status === "expired") {
@@ -593,7 +713,11 @@ export async function assertReportExportDownloadableForStaff(
   }
   return {
     view: found.view,
+    storageProvider: found.storageProvider,
+    storageAccountId: found.storageAccountId,
+    bucket: found.bucket,
     storageKey: found.storageKey,
+    sha256: found.sha256,
   }
 }
 
