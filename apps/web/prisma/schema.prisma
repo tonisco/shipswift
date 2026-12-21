@@ -439,16 +439,17 @@ model IdempotencyKey {
 }
 
 model WebhookEvent {
-  id              String        @id @default(uuid()) @db.Uuid
-  provider        String
-  externalEventId String        @map("external_event_id")
-  eventType       String        @map("event_type")
-  payload         Json
-  status          WebhookStatus @default(received)
-  receivedAt      DateTime      @default(now()) @map("received_at")
-  processedAt     DateTime?     @map("processed_at")
+  id                String        @id @default(uuid()) @db.Uuid
+  provider          String
+  providerAccountId String        @default("default") @map("provider_account_id")
+  externalEventId   String        @map("external_event_id")
+  eventType         String        @map("event_type")
+  payload           Json
+  status            WebhookStatus @default(received)
+  receivedAt        DateTime      @default(now()) @map("received_at")
+  processedAt       DateTime?     @map("processed_at")
 
-  @@unique([provider, externalEventId])
+  @@unique([provider, providerAccountId, externalEventId], map: "webhook_events_provider_account_event_key")
   @@map("webhook_events")
 }
 
@@ -902,6 +903,7 @@ model QuoteVersion {
 
   @@unique([quoteRequestId, versionNumber])
   @@index([quoteRequestId, status])
+  @@index([rateRuleVersionId])
   @@map("quote_versions")
 }
 
@@ -1453,7 +1455,7 @@ model Settlement {
   settledAt          DateTime         @map("settled_at")
   recordedById       String           @map("recorded_by_id")
   createdAt          DateTime         @default(now()) @map("created_at")
-  invoice            Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoice            Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company            Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
   evidenceDocument   Document?        @relation(fields: [evidenceDocumentId], references: [id], onDelete: SetNull)
   recordedBy         User             @relation("SettlementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
@@ -1481,8 +1483,8 @@ model Receipt {
   externalReferenceSnapshot     String           @map("external_reference_snapshot")
   issuedAt                      DateTime         @map("issued_at")
   createdAt                     DateTime         @default(now()) @map("created_at")
-  settlement                    Settlement       @relation(fields: [settlementId], references: [id], onDelete: Cascade)
-  invoice                       Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  settlement                    Settlement       @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  invoice                       Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company                       Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
 
   @@index([companyId, issuedAt])
@@ -1531,12 +1533,12 @@ model Claim {
   approvedAt                  DateTime?              @map("approved_at")
   settledMinor                Int?                   @map("settled_minor")
   settledAt                   DateTime?              @map("settled_at")
-  settlementReference         String?                @map("settlement_reference")
+  settlementReference         String?                @unique @map("settlement_reference")
   createdById                 String                 @map("created_by_id")
   createdAt                   DateTime               @default(now()) @map("created_at")
   updatedAt                   DateTime               @updatedAt @map("updated_at")
   company                     Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  shipment                    Shipment               @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  shipment                    Shipment               @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
   policyVersion               LossPolicy?            @relation(fields: [policyVersionId], references: [id], onDelete: SetNull)
   createdBy                   User                   @relation("ClaimCreator", fields: [createdById], references: [id], onDelete: Restrict)
   assessedBy                  User?                  @relation("ClaimAssessor", fields: [assessedById], references: [id], onDelete: SetNull)
@@ -1618,7 +1620,7 @@ model InvoiceDispute {
   createdById           String               @map("created_by_id")
   createdAt             DateTime             @default(now()) @map("created_at")
   updatedAt             DateTime             @updatedAt @map("updated_at")
-  invoice               Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoice               Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company               Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
   createdBy             User                 @relation("InvoiceDisputeCreator", fields: [createdById], references: [id], onDelete: Restrict)
   preparedBy            User?                @relation("InvoiceDisputePreparer", fields: [preparedById], references: [id], onDelete: SetNull)
@@ -1653,7 +1655,7 @@ model PaymentAttempt {
   settlementId       String?              @unique @map("settlement_id") @db.Uuid
   createdAt          DateTime             @default(now()) @map("created_at")
   updatedAt          DateTime             @updatedAt @map("updated_at")
-  invoice            Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoice            Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company            Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
   initiatedBy        User                 @relation("PaymentInitiator", fields: [initiatedById], references: [id], onDelete: Restrict)
   settlement         Settlement?          @relation(fields: [settlementId], references: [id], onDelete: SetNull)
@@ -1670,20 +1672,21 @@ model PaymentAttempt {
 }
 
 model PaymentEvent {
-  id               String          @id @default(uuid()) @db.Uuid
-  paymentAttemptId String?         @map("payment_attempt_id") @db.Uuid
-  provider         String
-  externalEventId  String          @map("external_event_id")
-  eventType        String          @map("event_type")
-  status           String
-  amountMinor      Int?            @map("amount_minor")
-  currency         String?
-  payload          Json
-  occurredAt       DateTime        @map("occurred_at")
-  createdAt        DateTime        @default(now()) @map("created_at")
-  paymentAttempt   PaymentAttempt? @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
+  id                String          @id @default(uuid()) @db.Uuid
+  paymentAttemptId  String?         @map("payment_attempt_id") @db.Uuid
+  provider          String
+  providerAccountId String          @default("default") @map("provider_account_id")
+  externalEventId   String          @map("external_event_id")
+  eventType         String          @map("event_type")
+  status            String
+  amountMinor       Int?            @map("amount_minor")
+  currency          String?
+  payload           Json
+  occurredAt        DateTime        @map("occurred_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  paymentAttempt    PaymentAttempt? @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
 
-  @@unique([provider, externalEventId])
+  @@unique([provider, providerAccountId, externalEventId], map: "payment_events_provider_account_event_key")
   @@index([paymentAttemptId, occurredAt])
   @@map("payment_events")
 }
@@ -1709,7 +1712,7 @@ model RefundRequest {
   decidedAt            DateTime?           @map("decided_at")
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
-  invoice              Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoice              Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company              Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
   paymentAttempt       PaymentAttempt?     @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
   requestedBy          User                @relation("RefundRequester", fields: [requestedById], references: [id], onDelete: Restrict)
@@ -1741,8 +1744,8 @@ model RefundTransaction {
   settledAt         DateTime?               @map("settled_at")
   createdAt         DateTime                @default(now()) @map("created_at")
   updatedAt         DateTime                @updatedAt @map("updated_at")
-  refundRequest     RefundRequest           @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
-  invoice           Invoice                 @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  refundRequest     RefundRequest           @relation(fields: [refundRequestId], references: [id], onDelete: Restrict)
+  invoice           Invoice                 @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   company           Company                 @relation(fields: [companyId], references: [id], onDelete: Restrict)
   paymentAttempt    PaymentAttempt?         @relation(fields: [paymentAttemptId], references: [id], onDelete: SetNull)
   executedBy        User?                   @relation("RefundExecutor", fields: [executedById], references: [id], onDelete: SetNull)
@@ -1899,8 +1902,11 @@ model ReportExport {
   status        ReportExportStatus @default(pending)
   requestedById String             @map("requested_by_id")
   companyId     String?            @map("company_id") @db.Uuid
-  filters       Json
-  storageKey    String?            @map("storage_key")
+  filters          Json
+  storageProvider  String?            @map("storage_provider")
+  storageAccountId String?            @map("storage_account_id")
+  bucket           String?
+  storageKey       String?            @map("storage_key")
   fileName      String?            @map("file_name")
   contentType   String             @default("text/csv") @map("content_type")
   byteSize      Int?               @map("byte_size")

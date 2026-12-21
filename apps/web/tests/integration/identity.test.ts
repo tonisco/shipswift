@@ -1095,7 +1095,11 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
 
       const deferredWebhook = await prisma.webhookEvent.findUniqueOrThrow({
         where: {
-          provider_externalEventId: { provider: "resend", externalEventId: earlyBounceEventId },
+          provider_providerAccountId_externalEventId: {
+            provider: "resend",
+            providerAccountId: "default",
+            externalEventId: earlyBounceEventId,
+          },
         },
       })
       expect(deferredWebhook.status).toBe("received")
@@ -1270,7 +1274,11 @@ describe("R1 identity, authorization, inquiries, and 2FA integration", () => {
 
         const overlapWebhook = await prisma.webhookEvent.findUniqueOrThrow({
           where: {
-            provider_externalEventId: { provider: "resend", externalEventId: overlapBounceEventId },
+            provider_providerAccountId_externalEventId: {
+              provider: "resend",
+              providerAccountId: "default",
+              externalEventId: overlapBounceEventId,
+            },
           },
         })
         expect(overlapWebhook.status).toBe("processed")

@@ -790,9 +790,9 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
       await acquireExternalMessageLock(client, input.externalMessageId)
       const inserted = await client.query<{ id: string }>(
         `
-        INSERT INTO webhook_events (id, provider, external_event_id, event_type, status, payload)
-        VALUES ($1::uuid, $2, $3, $4, 'received'::"WebhookStatus", $5::jsonb)
-        ON CONFLICT (provider, external_event_id) DO NOTHING
+        INSERT INTO webhook_events (id, provider, provider_account_id, external_event_id, event_type, status, payload)
+        VALUES ($1::uuid, $2, 'default', $3, $4, 'received'::"WebhookStatus", $5::jsonb)
+        ON CONFLICT (provider, provider_account_id, external_event_id) DO NOTHING
         RETURNING id
         `,
         [
@@ -812,7 +812,7 @@ export class PgCommunicationsRepository implements CommunicationsRepository {
           `
           SELECT id, status
           FROM webhook_events
-          WHERE provider = $1 AND external_event_id = $2
+          WHERE provider = $1 AND provider_account_id = 'default' AND external_event_id = $2
           FOR UPDATE
           `,
           [input.provider, input.externalEventId],
