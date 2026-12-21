@@ -527,7 +527,14 @@ export async function processFulfilmentNotificationOutboxEvent(
           bookingReference: String(event.payload.bookingReference ?? ""),
           shipmentReference: String(event.payload.shipmentReference ?? ""),
         })
-      : {}),
+      : await publishedCopy(deps, event.eventType, {
+          customerName: String(event.payload.companyName ?? "Customer"),
+          bookingReference: String(event.payload.bookingReference ?? ""),
+          shipmentReference: String(event.payload.shipmentReference ?? ""),
+          status: String(event.payload.status ?? event.payload.outcome ?? ""),
+          decision: String(event.payload.decision ?? ""),
+          decisionReason: String(event.payload.decisionReason ?? ""),
+        })),
     category: "shipment_updates",
   })
 }
@@ -611,6 +618,9 @@ const BILLING_DOCUMENT_EMAIL_MESSAGES: Readonly<
         ? [`Amount: ${formatMinorAmount(String(p.currency ?? "USD"), Number(p.amountMinor))}.`]
         : []),
       ...(typeof p.decisionNote === "string" && p.decisionNote ? [`Note: ${p.decisionNote}`] : []),
+      ...(typeof p.failureMessage === "string" && p.failureMessage
+        ? [`Reason: ${p.failureMessage}`]
+        : []),
     ],
     templateName: "refund_updated_customer",
     category: "billing_updates",
@@ -682,12 +692,19 @@ export async function processBillingAndDocumentOutboxEvent(
   }
 
   const message = templateBuilder(event.payload)
+  const stringVars: Record<string, string> = {}
+  for (const [key, value] of Object.entries(event.payload)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      stringVars[key] = String(value)
+    }
+  }
   await sendTransactionalEmail(deps, {
     internalMessageId: `billing-doc-${event.eventId}`,
     to: customerEmail,
     subject: message.subject,
     text: message.lines.join("\n"),
     templateName: message.templateName,
+    ...(await publishedCopy(deps, event.eventType, stringVars)),
     category: message.category,
   })
 }
