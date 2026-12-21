@@ -1,5 +1,6 @@
 import type {
   ClaimInternal,
+  ClaimStatus,
   ClaimType,
   InvoiceDisputeInternal,
   InvoiceDisputeStatus,
@@ -250,6 +251,8 @@ export interface BillingRepository {
   listClaimsForScope(input: {
     readonly companyIds: readonly string[]
     readonly isStaff: boolean
+    readonly status?: ClaimStatus
+    readonly search?: string
     readonly limit: number
     readonly cursor?: BillingListCursor | null
   }): Promise<{ readonly items: readonly ClaimInternal[]; readonly nextCursor: string | null }>
@@ -367,6 +370,13 @@ export interface BillingRepository {
       failureCode: string | null
     }[]
   >
+  listReservedRefundAmounts(invoiceIds: readonly string[]): Promise<
+    readonly {
+      invoiceId: string
+      paymentAttemptId: string | null
+      approvedAmountMinor: number
+    }[]
+  >
   listPendingPaymentAttemptIds(limit?: number): Promise<readonly string[]>
 
   listPendingRefunds(limit: number): Promise<
@@ -425,6 +435,7 @@ export interface BillingRepository {
   finishCheckout(
     id: string,
     session: GatewayCheckoutSessionResult | null,
+    releaseIdempotencyScopeKey?: string,
   ): Promise<PaymentAttemptInternal>
 
   applyProviderPaymentEventAtomic(input: {

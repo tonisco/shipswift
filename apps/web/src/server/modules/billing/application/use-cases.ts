@@ -16,14 +16,17 @@ import {
   assertCheckoutAllowed,
   assertInvoiceDraftEditable,
   assertValidLossPolicyPercent,
+  type ClaimStatus,
   type ClaimType,
   type ClaimView,
   generateBillingReference,
+  hasCustomerBillingScopeAccess,
   type InvoiceDisputeStatus,
   type InvoiceDisputeView,
   type InvoiceStatus,
   type InvoiceView,
   type LossPolicyView,
+  type PaymentAttemptInternal,
   type PaymentAttemptView,
   projectClaimForActor,
   projectDisputeForActor,
@@ -241,10 +244,7 @@ export async function updateInvoiceForActor(
 
   if (input.customerApproveAdjustment) {
     projectInvoiceForActor(existing, assured)
-    const ownsOrPayer =
-      findActiveMembership(assured, existing.companyId) !== null ||
-      existing.activePayerCompanyIds.some((cid) => findActiveMembership(assured, cid) !== null)
-    if (!ownsOrPayer) {
+    if (assured.staffRole !== "none" || !hasCustomerBillingScopeAccess(existing, assured)) {
       throw new AuthorizationError("Only the billing customer or payer can approve adjustments.")
     }
     const updated = await repo.customerApproveAdjustmentAtomic({
@@ -397,11 +397,15 @@ export async function getReceiptForActor(
   }
 
   if (assured.staffRole === "none") {
-    const owns = findActiveMembership(assured, found.receipt.companyId) !== null
-    const isPayer = found.activePayerCompanyIds.some(
-      (cid) => findActiveMembership(assured, cid) !== null,
-    )
-    if (!owns && !isPayer) {
+    if (
+      !hasCustomerBillingScopeAccess(
+        {
+          companyId: found.receipt.companyId,
+          activePayerCompanyIds: found.activePayerCompanyIds,
+        },
+        assured,
+      )
+    ) {
       throw new AuthorizationError("You do not have access to this receipt.")
     }
     return found.receipt
@@ -509,7 +513,12 @@ export async function createClaimForActor(
 export async function listClaimsForActor(
   repo: BillingRepository,
   actor: ActorSessionContext | null,
-  options: { readonly limit?: number; readonly cursor?: string | null } = {},
+  options: {
+    readonly status?: ClaimStatus
+    readonly search?: string
+    readonly limit?: number
+    readonly cursor?: string | null
+  } = {},
 ): Promise<{ readonly items: readonly ClaimView[]; readonly nextCursor: string | null }> {
   const scope = resolveScopeCompanies(actor)
   if (scope.companyIds.length === 0) {
@@ -520,6 +529,8 @@ export async function listClaimsForActor(
   const result = await repo.listClaimsForScope({
     companyIds: scope.companyIds,
     isStaff: scope.isStaff,
+    status: options.status,
+    search: options.search?.trim() || undefined,
     limit,
     cursor,
   })
@@ -677,22 +688,28 @@ export async function decideClaimForActor(
   }
 
   if (input.action === "settle") {
+    if (!input.idempotencyKey || input.idempotencyKey.trim().length < 8) {
+      throw new ValidationError("Idempotency-Key header is required when settling a claim.")
+    }
+    if (!Number.isInteger(input.settledMinor) || input.settledMinor <= 0) {
+      throw new ValidationError("Settled payout must be positive.", {
+        settledMinor: ["Enter a positive settlement amount."],
+      })
+    }
     const res = await repo.settleClaimAtomic({
       claimId: existing.id,
       settlementReference: input.settlementReference.trim(),
       settledMinor: input.settledMinor,
       decisionReason: input.decisionReason?.trim(),
       actorId: finance.userId,
-      idempotencyKey: input.idempotencyKey ?? null,
-      requestHash: input.idempotencyKey
-        ? hashPayload({
-            action: input.action,
-            claimId: existing.id,
-            settlementReference: input.settlementReference.trim(),
-            settledMinor: input.settledMinor,
-            decisionReason: input.decisionReason?.trim() ?? null,
-          })
-        : null,
+      idempotencyKey: input.idempotencyKey.trim(),
+      requestHash: hashPayload({
+        action: input.action,
+        claimId: existing.id,
+        settlementReference: input.settlementReference.trim(),
+        settledMinor: input.settledMinor,
+        decisionReason: input.decisionReason?.trim() ?? null,
+      }),
       requestId: input.requestId,
     })
     return {
@@ -857,6 +874,37 @@ export async function getBillingDashboardSummaryForActor(
   return repo.getDashboardBillingAggregatesForScope({ companyIds, isStaff })
 }
 
+async function resolveInFlightCheckoutOrThrow(
+  repo: BillingRepository,
+  initial: PaymentAttemptInternal,
+  lookup: {
+    readonly invoiceId: string
+    readonly actorId: string
+    readonly idempotencyKey: string
+    readonly requestHash: string
+  },
+): Promise<PaymentAttemptInternal> {
+  let current = initial
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (current.checkoutUrl || current.status !== "pending") {
+      return current
+    }
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    const polled = await repo.checkCheckoutIdempotency(lookup)
+    if (!polled.hit) {
+      break
+    }
+    current = polled.paymentAttempt
+  }
+  if (current.checkoutUrl || current.status !== "pending") {
+    return current
+  }
+  throw new ConflictError(
+    "Checkout session creation is already in progress; retry shortly.",
+    "checkout_in_progress",
+  )
+}
+
 export async function startInvoiceCheckoutForActor(
   repo: BillingRepository,
   gateway: PaymentGateway,
@@ -891,8 +939,14 @@ export async function startInvoiceCheckoutForActor(
     requestHash,
   })
   if (cached.hit) {
+    const resolvedAttempt = await resolveInFlightCheckoutOrThrow(repo, cached.paymentAttempt, {
+      invoiceId: input.invoiceId,
+      actorId: assured.userId,
+      idempotencyKey: input.idempotencyKey.trim(),
+      requestHash,
+    })
     return {
-      paymentAttempt: projectPaymentAttemptForActor(cached.paymentAttempt, assured),
+      paymentAttempt: projectPaymentAttemptForActor(resolvedAttempt, assured),
       idempotentReplay: true,
     }
   }
@@ -902,11 +956,7 @@ export async function startInvoiceCheckoutForActor(
     throw new NotFoundError("Invoice not found.")
   }
 
-  const ownsCompany = findActiveMembership(assured, invoice.companyId) !== null
-  const isPayer = invoice.activePayerCompanyIds.some(
-    (cid) => findActiveMembership(assured, cid) !== null,
-  )
-  if (!ownsCompany && !isPayer) {
+  if (!hasCustomerBillingScopeAccess(invoice, assured)) {
     throw new AuthorizationError("You are not authorized to pay this invoice.")
   }
 
@@ -950,11 +1000,19 @@ export async function startInvoiceCheckoutForActor(
     requestId: input.requestId,
   })
 
-  if (created.idempotentReplay)
+  if (created.idempotentReplay) {
+    const resolvedAttempt = await resolveInFlightCheckoutOrThrow(repo, created.paymentAttempt, {
+      invoiceId: input.invoiceId,
+      actorId: assured.userId,
+      idempotencyKey: input.idempotencyKey.trim(),
+      requestHash,
+    })
     return {
-      paymentAttempt: projectPaymentAttemptForActor(created.paymentAttempt, assured),
+      paymentAttempt: projectPaymentAttemptForActor(resolvedAttempt, assured),
       idempotentReplay: true,
     }
+  }
+  const checkoutScopeKey = `payment_checkout:${invoice.id}:${assured.userId}:${input.idempotencyKey.trim()}`
   let session
   try {
     session = await gateway.createCheckoutSession({
@@ -971,7 +1029,7 @@ export async function startInvoiceCheckoutForActor(
       idempotencyKey: paymentAttemptId,
     })
   } catch (error) {
-    await repo.finishCheckout(paymentAttemptId, null)
+    await repo.finishCheckout(paymentAttemptId, null, checkoutScopeKey)
     throw error
   }
   const attempt = await repo.finishCheckout(paymentAttemptId, session)
@@ -1041,8 +1099,8 @@ export async function reconcilePaymentForFinance(
     providerSessionId: existing.providerSessionId,
     providerPaymentId: providerState.providerPaymentId ?? existing.providerPaymentId,
     targetStatus: providerState.status,
-    amountMinor: providerState.amountMinor ?? existing.amountMinor,
-    currency: providerState.currency ?? existing.currency,
+    amountMinor: providerState.amountMinor,
+    currency: providerState.currency,
     failureCode: providerState.failureCode,
     failureMessage: providerState.failureMessage,
     occurredAt: providerState.settledAt ?? new Date(),
@@ -1129,21 +1187,31 @@ export async function reconcilePendingPaymentsSweep(
         providerSessionId: attempt.providerSessionId,
         providerPaymentId: attempt.providerPaymentId,
       })
-      if (state.status !== attempt.status) {
+      const effectiveStatus =
+        state.status === "pending" && attempt.expiresAt && attempt.expiresAt.getTime() <= Date.now()
+          ? "expired"
+          : state.status
+      if (effectiveStatus !== attempt.status) {
         const res = await repo.applyProviderPaymentEventAtomic({
           source: "reconcile",
           provider: attempt.provider,
           providerAccountId: gateway.providerAccountId,
-          externalEventId: `worker-reconcile-${attempt.id}-${state.status}-${Date.now()}`,
-          eventType: `reconcile.${state.status}`,
+          externalEventId: `worker-reconcile-${attempt.id}-${effectiveStatus}-${Date.now()}`,
+          eventType: `reconcile.${effectiveStatus}`,
           paymentAttemptId: attempt.id,
           providerSessionId: attempt.providerSessionId,
           providerPaymentId: state.providerPaymentId ?? attempt.providerPaymentId,
-          targetStatus: state.status,
-          amountMinor: state.amountMinor ?? attempt.amountMinor,
-          currency: state.currency ?? attempt.currency,
-          failureCode: state.failureCode,
-          failureMessage: state.failureMessage,
+          targetStatus: effectiveStatus,
+          amountMinor: state.amountMinor,
+          currency: state.currency,
+          failureCode:
+            effectiveStatus === "expired" && !state.failureCode
+              ? "checkout_expired"
+              : state.failureCode,
+          failureMessage:
+            effectiveStatus === "expired" && !state.failureMessage
+              ? "Checkout session expired."
+              : state.failureMessage,
           occurredAt: state.settledAt ?? new Date(),
           rawPayload: state.rawPayload,
           actorId: null,
@@ -1256,20 +1324,22 @@ export async function createRefundRequestForActor(
   if (assured.staffRole !== "none") {
     throw new AuthorizationError("Customers must submit refund requests from the workspace.")
   }
+  if (!input.idempotencyKey || input.idempotencyKey.trim().length < 8) {
+    throw new ValidationError("Idempotency-Key header is required when creating a refund request.")
+  }
 
   const invoice = await getInvoiceForActor(repo, assured, input.invoiceId)
   if (input.offlineSettlement && input.paymentAttemptId)
     throw new ValidationError("Select a single payment source.")
 
-  const requestHash = input.idempotencyKey
-    ? hashPayload({
-        invoiceId: input.invoiceId,
-        paymentAttemptId: input.paymentAttemptId ?? null,
-        ...(input.offlineSettlement ? { offlineSettlement: true } : {}),
-        requestedAmountMinor: input.requestedAmountMinor,
-        reason: input.reason.trim(),
-      })
-    : null
+  const normalizedKey = input.idempotencyKey.trim()
+  const requestHash = hashPayload({
+    invoiceId: input.invoiceId,
+    paymentAttemptId: input.paymentAttemptId ?? null,
+    ...(input.offlineSettlement ? { offlineSettlement: true } : {}),
+    requestedAmountMinor: input.requestedAmountMinor,
+    reason: input.reason.trim(),
+  })
 
   const res = await repo.createRefundRequestAtomic({
     invoiceId: invoice.id,
@@ -1278,7 +1348,7 @@ export async function createRefundRequestForActor(
     offlineSettlement: input.offlineSettlement,
     reason: input.reason.trim(),
     actorId: assured.userId,
-    idempotencyKey: input.idempotencyKey,
+    idempotencyKey: normalizedKey,
     requestHash,
     requestId: input.requestId,
   })
@@ -1292,9 +1362,25 @@ export async function createRefundRequestForActor(
 export async function listRefundSourcesForActor(
   repo: BillingRepository,
   actor: ActorSessionContext | null,
+  invoiceId?: string,
 ) {
-  const { items } = await listInvoicesForActor(repo, actor, { limit: 50 })
-  const captures = await repo.listCapturedPayments(items.map((inv) => inv.id))
+  const items = invoiceId
+    ? [await getInvoiceForActor(repo, actor, invoiceId)]
+    : (await listInvoicesForActor(repo, actor, { limit: 100 })).items
+  if (items.length === 0) return []
+
+  const invoiceIds = items.map((inv) => inv.id)
+  const [captures, reservedRefunds] = await Promise.all([
+    repo.listCapturedPayments(invoiceIds),
+    repo.listReservedRefundAmounts(invoiceIds),
+  ])
+
+  const reservedByTarget = new Map<string, number>()
+  for (const r of reservedRefunds) {
+    const key = `${r.invoiceId}:${r.paymentAttemptId ?? "offline"}`
+    reservedByTarget.set(key, (reservedByTarget.get(key) ?? 0) + r.approvedAmountMinor)
+  }
+
   return items.flatMap((inv) => {
     const sources: {
       id: string
@@ -1305,27 +1391,36 @@ export async function listRefundSourcesForActor(
       refundableBalanceMinor: number
     }[] = []
     const invoice = { id: inv.id, invoiceNumber: inv.invoiceNumber, currency: inv.currency }
-    let offline = inv.refundableBalanceMinor
+    let offline = Math.max(0, inv.settledMinor - inv.refundedMinor)
     for (const capture of captures) {
       if (capture.invoiceId !== inv.id) continue
-      const balance = capture.amountMinor - capture.refundedMinor
-      if (capture.settlementId) offline -= balance
-      else if (capture.failureCode !== "unmatched_settlement") continue
-      if (balance > 0)
+      const captureNetSettled = Math.max(0, capture.amountMinor - capture.refundedMinor)
+      if (capture.settlementId) {
+        offline -= captureNetSettled
+      } else if (capture.failureCode !== "unmatched_settlement") {
+        continue
+      }
+      const reservedForCapture = reservedByTarget.get(`${inv.id}:${capture.id}`) ?? 0
+      const availableBalance = Math.max(0, captureNetSettled - reservedForCapture)
+      if (availableBalance > 0) {
         sources.push({
           ...invoice,
           paymentAttemptId: capture.id,
           paymentReference: capture.reference,
-          refundableBalanceMinor: balance,
+          refundableBalanceMinor: availableBalance,
         })
+      }
     }
-    if (offline > 0)
+    const reservedOffline = reservedByTarget.get(`${inv.id}:offline`) ?? 0
+    const availableOffline = Math.max(0, offline - reservedOffline)
+    if (availableOffline > 0) {
       sources.push({
         ...invoice,
         paymentAttemptId: null,
         paymentReference: "Offline settlement",
-        refundableBalanceMinor: offline,
+        refundableBalanceMinor: availableOffline,
       })
+    }
     return sources
   })
 }
@@ -1459,14 +1554,15 @@ export async function decideRefundForFinance(
   }
 
   // Two-person approval + reservation + provider execution
-  const requestHash = input.idempotencyKey
-    ? hashPayload({
-        refundId: existing.id,
-        action: "approve",
-        decisionNote: input.decisionNote.trim(),
-        expectedApprovedAmountMinor: input.expectedApprovedAmountMinor ?? null,
-      })
-    : null
+  if (!input.idempotencyKey || input.idempotencyKey.trim().length < 8) {
+    throw new ValidationError("Idempotency-Key header is required when approving a refund.")
+  }
+  const requestHash = hashPayload({
+    refundId: existing.id,
+    action: "approve",
+    decisionNote: input.decisionNote.trim(),
+    expectedApprovedAmountMinor: input.expectedApprovedAmountMinor ?? null,
+  })
 
   // Fail before reserving if the original merchant credentials are unavailable.
   if (existing.status === "under_review" && existing.paymentAttemptId) {

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  decideClaimSchema,
+  MANUAL_SETTLEMENT_METHODS,
+  recordSettlementSchema,
+} from "@/contracts/billing"
+import {
   formatMinorAmount,
   getCurrencyMinorDigits,
   minorToMajorInput,
@@ -17,6 +22,7 @@ import {
   type ClaimInternal,
   computeInvoiceAmounts,
   evaluateClaimIntakeEligibility,
+  hasCustomerBillingScopeAccess,
   type InvoiceInternal,
   projectClaimForActor,
   projectInvoiceForActor,
@@ -257,7 +263,7 @@ describe("R4 cargo loss-sharing, claims dual-approval, and internal notes", () =
     expect(withRecovery.calculatedCompanyShareMinor).toBe(16_000)
   })
 
-  it("rejects unconfigured or boundary 0%/100% loss-sharing policies", () => {
+  it("rejects unconfigured, <=0%, or >100% loss-sharing policies while allowing 100%", () => {
     expect(() =>
       calculateClaimLossShare({
         intakeEligibility: "eligible",
@@ -268,7 +274,8 @@ describe("R4 cargo loss-sharing, claims dual-approval, and internal notes", () =
     ).toThrow(ConflictError)
 
     expect(() => assertValidLossPolicyPercent(0)).toThrow(ValidationError)
-    expect(() => assertValidLossPolicyPercent(100)).toThrow(ValidationError)
+    expect(() => assertValidLossPolicyPercent(100.01)).toThrow(ValidationError)
+    expect(() => assertValidLossPolicyPercent(100)).not.toThrow()
     expect(() => assertValidLossPolicyPercent(20)).not.toThrow()
   })
 
@@ -561,5 +568,71 @@ describe("R4 cargo loss-sharing, claims dual-approval, and internal notes", () =
     expect(sent[0]?.text).toContain("Total: JPY 1500")
     expect(sent[1]?.text).toContain("Amount settled: KWD 1.500")
     expect(sent[1]?.text).toContain("Remaining balance: KWD 0.500")
+  })
+
+  it("enforces explicit-payer billing isolation when active payer parties exist on a shipment", () => {
+    const shipperOnly = makeActor({
+      activeCompanyId: "company-shipper",
+      memberships: [
+        {
+          membershipId: "mem-s",
+          companyId: "company-shipper",
+          companyName: "Shipper Co",
+          role: "customer_admin",
+          status: "active",
+        },
+      ],
+    })
+    const payerMember = makeActor({
+      activeCompanyId: "company-payer",
+      memberships: [
+        {
+          membershipId: "mem-p",
+          companyId: "company-payer",
+          companyName: "Payer Co",
+          role: "customer_member",
+          status: "active",
+        },
+      ],
+    })
+
+    // Without explicit payer parties, invoice company member has access
+    expect(
+      hasCustomerBillingScopeAccess(
+        { companyId: "company-shipper", activePayerCompanyIds: [] },
+        shipperOnly,
+      ),
+    ).toBe(true)
+    // When shipment specifies an active payer company, non-payer shipper loses billing access
+    expect(
+      hasCustomerBillingScopeAccess(
+        { companyId: "company-shipper", activePayerCompanyIds: ["company-payer"] },
+        shipperOnly,
+      ),
+    ).toBe(false)
+    expect(
+      hasCustomerBillingScopeAccess(
+        { companyId: "company-shipper", activePayerCompanyIds: ["company-payer"] },
+        payerMember,
+      ),
+    ).toBe(true)
+  })
+
+  it("rejects online_checkout in manual settlement contracts and requires positive settledMinor", () => {
+    expect(MANUAL_SETTLEMENT_METHODS).not.toContain("online_checkout")
+    const badSettlement = recordSettlementSchema.safeParse({
+      amountMinor: 5000,
+      method: "online_checkout",
+      externalReference: "ONL-1",
+      settledAt: "2026-12-15",
+    })
+    expect(badSettlement.success).toBe(false)
+
+    const zeroClaimSettle = decideClaimSchema.safeParse({
+      action: "settle",
+      settlementReference: "CLM-1",
+      settledMinor: 0,
+    })
+    expect(zeroClaimSettle.success).toBe(false)
   })
 })

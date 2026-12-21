@@ -102,7 +102,7 @@ export const updateInvoiceSchema = z.object({
 export const recordSettlementSchema = z
   .object({
     amountMinor: z.number().int().positive("Settlement amount must be positive."),
-    method: z.enum(SETTLEMENT_METHODS),
+    method: z.enum(MANUAL_SETTLEMENT_METHODS),
     externalReference: z.string().trim().min(2, "Enter external settlement reference.").max(120),
     settledAt: z.string().trim().max(40).optional(),
     evidenceNotes: z.string().trim().max(1000).nullable().optional(),
@@ -182,7 +182,7 @@ export const decideClaimSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("settle"),
     settlementReference: z.string().trim().min(2).max(120),
-    settledMinor: z.number().int().nonnegative(),
+    settledMinor: z.number().int().positive("Settled payout must be positive."),
     decisionReason: z.string().trim().min(3).max(1500).optional(),
   }),
 ])
@@ -191,7 +191,7 @@ export const createLossPolicySchema = z.object({
   companySharePercent: z
     .number()
     .gt(0, "Company share percentage must be greater than 0.")
-    .lt(100, "Company share percentage must be less than 100."),
+    .lte(100, "Company share percentage cannot exceed 100."),
   termsSummary: z.string().trim().min(5).max(500),
 })
 

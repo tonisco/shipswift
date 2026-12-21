@@ -508,11 +508,11 @@ export function claimAcceptanceDate(
 }
 
 export function assertValidLossPolicyPercent(percent: number): void {
-  if (!Number.isFinite(percent) || percent <= 0 || percent >= 100) {
+  if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
     throw new ValidationError(
-      "Cargo-loss share percentage must be strictly between 0 and 100 percent.",
+      "Cargo-loss share percentage must be greater than 0 and at most 100 percent.",
       {
-        companySharePercent: ["Percentage must be > 0 and < 100."],
+        companySharePercent: ["Percentage must be > 0 and <= 100."],
       },
     )
   }
@@ -580,6 +580,16 @@ export function assertDistinctFinanceApprover(input: {
   }
 }
 
+export function hasCustomerBillingScopeAccess(
+  record: { readonly companyId: string; readonly activePayerCompanyIds: readonly string[] },
+  actor: ActorSessionContext,
+): boolean {
+  if (record.activePayerCompanyIds.length > 0) {
+    return record.activePayerCompanyIds.some((cid) => findActiveMembership(actor, cid) !== null)
+  }
+  return findActiveMembership(actor, record.companyId) !== null
+}
+
 export function assertCustomerCanAccessInvoice(
   invoice: InvoiceInternal,
   actor: ActorSessionContext,
@@ -587,11 +597,7 @@ export function assertCustomerCanAccessInvoice(
   if (invoice.status === "draft") {
     throw new AuthorizationError("Draft invoices are not accessible to customers.")
   }
-  const ownsCompany = findActiveMembership(actor, invoice.companyId) !== null
-  const isPayer = invoice.activePayerCompanyIds.some(
-    (cid) => findActiveMembership(actor, cid) !== null,
-  )
-  if (!ownsCompany && !isPayer) {
+  if (!hasCustomerBillingScopeAccess(invoice, actor)) {
     throw new AuthorizationError("You do not have access to this invoice.")
   }
 }
@@ -755,11 +761,7 @@ export function projectDisputeForActor(
       throw new AuthorizationError("You are not assigned to this customer company.")
     }
   } else if (assured.staffRole === "none") {
-    const ownsCompany = findActiveMembership(assured, dispute.companyId) !== null
-    const isPayer = dispute.activePayerCompanyIds.some(
-      (cid) => findActiveMembership(assured, cid) !== null,
-    )
-    if (!ownsCompany && !isPayer) {
+    if (!hasCustomerBillingScopeAccess(dispute, assured)) {
       throw new AuthorizationError("You do not have access to this invoice dispute.")
     }
   } else {
@@ -1055,11 +1057,7 @@ function assertActorCanReadCompanyOrPayer(
   }
 
   if (assured.staffRole === "none") {
-    const ownsCompany = findActiveMembership(assured, record.companyId) !== null
-    const isPayer = record.activePayerCompanyIds.some(
-      (cid) => findActiveMembership(assured, cid) !== null,
-    )
-    if (!ownsCompany && !isPayer) {
+    if (!hasCustomerBillingScopeAccess(record, assured)) {
       throw new AuthorizationError(`You do not have access to this ${resourceLabel}.`)
     }
     return { assured, isStaff: false }

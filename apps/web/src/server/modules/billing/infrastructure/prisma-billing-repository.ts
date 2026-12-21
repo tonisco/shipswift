@@ -19,6 +19,7 @@ import {
   calculateClaimLossShare,
   claimAcceptanceDate,
   type ClaimInternal,
+  type ClaimStatus,
   type ClaimType,
   computeInvoiceAmounts,
   computeRefundAvailability,
@@ -132,11 +133,6 @@ async function resolveRefundSource(
         : attempt.amountMinor - attempt.refundedMinor - attemptReserved,
   })
   return attempt
-}
-
-function scopedEventId(provider: string, accountId: string, eventId: string) {
-  // Keep existing event keys replay-safe for legacy accounts.
-  return accountId === provider + "-default" ? eventId : JSON.stringify([accountId, eventId])
 }
 
 const invoiceInclude = {
@@ -500,6 +496,7 @@ async function lockAndCheckIdempotency<T>(
   requestHash: string,
   now: Date,
 ): Promise<T | null> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${scopeKey}))`
   const existing = await tx.idempotencyKey.findUnique({ where: { scopeKey } })
   if (!existing) return null
   if (existing.expiresAt.getTime() <= now.getTime()) {
@@ -565,6 +562,86 @@ async function resolveCompanyBillingRecipient(
   }
 }
 
+async function resolveInvoiceBillingRecipient(
+  tx: Prisma.TransactionClient,
+  invoiceCompanyId: string,
+  shipmentId: string | null,
+): Promise<{
+  readonly email: string | null
+  readonly billingName: string
+  readonly userIds: string[]
+}> {
+  if (shipmentId) {
+    const payers = await tx.shipmentParty.findMany({
+      where: { shipmentId, active: true, role: "payer" },
+      select: { companyId: true },
+      orderBy: { createdAt: "asc" },
+    })
+    if (payers.length > 0) {
+      const payerIds = payers.map((p) => p.companyId)
+      const [primaryRecipient, members] = await Promise.all([
+        resolveCompanyBillingRecipient(tx, payerIds[0]!),
+        tx.companyMembership.findMany({
+          where: { companyId: { in: payerIds }, status: "active" },
+          select: { userId: true },
+        }),
+      ])
+      const uniqueUserIds = Array.from(new Set(members.map((m) => m.userId)))
+      return {
+        email: primaryRecipient.email,
+        billingName: primaryRecipient.billingName,
+        userIds: uniqueUserIds,
+      }
+    }
+  }
+  return resolveCompanyBillingRecipient(tx, invoiceCompanyId)
+}
+
+async function assertInvoiceLineEvidenceDocumentsValid(
+  tx: Prisma.TransactionClient,
+  lines: readonly InvoiceLineInput[],
+  context: {
+    readonly companyId: string
+    readonly shipmentId: string | null
+    readonly invoiceId: string | null
+  },
+): Promise<void> {
+  const docIds = Array.from(
+    new Set(
+      lines
+        .map((line) => line.evidenceDocumentId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  )
+  if (docIds.length === 0) return
+
+  const docs = await tx.document.findMany({
+    where: { id: { in: docIds } },
+    select: { id: true, companyId: true, shipmentId: true, invoiceId: true },
+  })
+  const byId = new Map(docs.map((doc) => [doc.id, doc]))
+
+  for (const docId of docIds) {
+    const doc = byId.get(docId)
+    if (!doc) {
+      throw new NotFoundError("Line evidence document was not found.")
+    }
+    const matchesCompany = doc.companyId === context.companyId
+    const matchesShipment = context.shipmentId !== null && doc.shipmentId === context.shipmentId
+    if (!matchesCompany && !matchesShipment) {
+      throw new NotFoundError(
+        "Line evidence document does not belong to this customer or shipment.",
+      )
+    }
+    if (doc.invoiceId && context.invoiceId && doc.invoiceId !== context.invoiceId) {
+      throw new ConflictError(
+        "Line evidence document belongs to a different invoice.",
+        "evidence_document_wrong_invoice",
+      )
+    }
+  }
+}
+
 export class PrismaBillingRepository implements BillingRepository {
   async createInvoiceAtomic(input: {
     readonly invoiceNumber: string
@@ -604,6 +681,7 @@ export class PrismaBillingRepository implements BillingRepository {
       }
 
       let resolvedBookingId = input.bookingId
+      let resolvedShipmentCompanyId: string | null = null
       let estimatedCarrierCostMinor = input.estimatedCarrierCostMinor ?? 0
 
       if (input.shipmentId) {
@@ -613,23 +691,59 @@ export class PrismaBillingRepository implements BillingRepository {
             companyId: true,
             bookingId: true,
             booking: { select: { estimatedCostMinor: true } },
+            parties: {
+              where: { active: true, role: "payer" },
+              select: { companyId: true },
+            },
           },
         })
-        if (!shipment || shipment.companyId !== input.companyId) {
+        if (!shipment) {
           throw new NotFoundError("Shipment not found for this customer company.")
         }
-        if (!resolvedBookingId) resolvedBookingId = shipment.bookingId
+        const isShipmentOwner = shipment.companyId === input.companyId
+        const isActivePayer = shipment.parties.some((p) => p.companyId === input.companyId)
+        if (!isShipmentOwner && !isActivePayer) {
+          throw new NotFoundError("Shipment not found for this customer company.")
+        }
+        resolvedShipmentCompanyId = shipment.companyId
+        if (!resolvedBookingId) {
+          resolvedBookingId = shipment.bookingId
+        } else if (shipment.bookingId !== resolvedBookingId) {
+          throw new ConflictError(
+            "Booking does not match the selected shipment.",
+            "booking_shipment_mismatch",
+          )
+        }
         if (input.estimatedCarrierCostMinor === undefined) {
           estimatedCarrierCostMinor = shipment.booking.estimatedCostMinor
         }
       }
+
+      if (resolvedBookingId && !input.shipmentId) {
+        const booking = await tx.booking.findUnique({
+          where: { id: resolvedBookingId },
+          select: { id: true, companyId: true },
+        })
+        if (
+          !booking ||
+          (booking.companyId !== input.companyId && booking.companyId !== resolvedShipmentCompanyId)
+        ) {
+          throw new NotFoundError("Booking not found for this customer company.")
+        }
+      }
+
+      await assertInvoiceLineEvidenceDocumentsValid(tx, input.lines, {
+        companyId: input.companyId,
+        shipmentId: input.shipmentId,
+        invoiceId: null,
+      })
 
       const computed = computeInvoiceAmounts({
         lines: input.lines.map((l) => ({
           kind: l.kind,
           quantity: l.quantity,
           unitAmountMinor: l.unitAmountMinor,
-          isApproved: true,
+          isApproved: l.kind !== "credit",
         })),
         settledMinor: 0,
       })
@@ -663,8 +777,8 @@ export class PrismaBillingRepository implements BillingRepository {
               evidenceNote: l.evidenceNote?.trim() || null,
               evidenceDocumentId: l.evidenceDocumentId ?? null,
               preparedById: input.actorId,
-              approvedById: input.actorId,
-              approvedAt: now,
+              approvedById: l.kind === "credit" ? null : input.actorId,
+              approvedAt: l.kind === "credit" ? null : now,
             })),
           },
         },
@@ -713,34 +827,62 @@ export class PrismaBillingRepository implements BillingRepository {
     if (input.companyIds.length === 0) return { items: [], nextCursor: null }
     const companyIds = [...input.companyIds]
 
-    const rows = await prisma.invoice.findMany({
-      where: {
-        ...(input.isStaff
-          ? { companyId: { in: companyIds } }
-          : {
-              status: { not: "draft" },
-              OR: [
-                { companyId: { in: companyIds } },
-                {
+    const filters: Prisma.InvoiceWhereInput[] = [
+      input.isStaff
+        ? { companyId: { in: companyIds } }
+        : {
+            status: { not: "draft" },
+          },
+    ]
+
+    if (!input.isStaff) {
+      filters.push({
+        OR: [
+          {
+            shipment: {
+              parties: {
+                some: { companyId: { in: companyIds }, active: true, role: "payer" },
+              },
+            },
+          },
+          {
+            AND: [
+              { companyId: { in: companyIds } },
+              {
+                NOT: {
                   shipment: {
                     parties: {
-                      some: { companyId: { in: companyIds }, active: true, role: "payer" },
+                      some: {
+                        active: true,
+                        role: "payer",
+                        companyId: { notIn: companyIds },
+                      },
                     },
                   },
                 },
-              ],
-            }),
-        ...(input.status ? { status: input.status } : {}),
-        ...(input.search ? { invoiceNumber: { contains: input.search, mode: "insensitive" } } : {}),
-        ...(input.cursor
-          ? {
-              OR: [
-                { createdAt: { lt: input.cursor.createdAt } },
-                { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-              ],
-            }
-          : {}),
-      },
+              },
+            ],
+          },
+        ],
+      })
+    }
+    if (input.status) {
+      filters.push({ status: input.status })
+    }
+    if (input.search) {
+      filters.push({ invoiceNumber: { contains: input.search, mode: "insensitive" } })
+    }
+    if (input.cursor) {
+      filters.push({
+        OR: [
+          { createdAt: { lt: input.cursor.createdAt } },
+          { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+        ],
+      })
+    }
+
+    const rows = await prisma.invoice.findMany({
+      where: { AND: filters },
       include: invoiceInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: input.limit + 1,
@@ -800,7 +942,17 @@ export class PrismaBillingRepository implements BillingRepository {
         readonly actualCarrierCostMinor: number
       } | null = null
 
+      const fullRow = await tx.invoice.findUniqueOrThrow({
+        where: { id: row.id },
+        select: { shipmentId: true },
+      })
+
       if (input.lines) {
+        await assertInvoiceLineEvidenceDocumentsValid(tx, input.lines, {
+          companyId: row.company_id,
+          shipmentId: fullRow.shipmentId,
+          invoiceId: row.id,
+        })
         await tx.invoiceLine.deleteMany({ where: { invoiceId: row.id } })
         await tx.invoiceLine.createMany({
           data: input.lines.map((l, idx) => ({
@@ -815,8 +967,8 @@ export class PrismaBillingRepository implements BillingRepository {
             evidenceNote: l.evidenceNote?.trim() || null,
             evidenceDocumentId: l.evidenceDocumentId ?? null,
             preparedById: input.actorId,
-            approvedById: input.actorId,
-            approvedAt: now,
+            approvedById: l.kind === "credit" ? null : input.actorId,
+            approvedAt: l.kind === "credit" ? null : now,
           })),
         })
         computedTotals = computeInvoiceAmounts({
@@ -824,7 +976,7 @@ export class PrismaBillingRepository implements BillingRepository {
             kind: l.kind,
             quantity: l.quantity,
             unitAmountMinor: l.unitAmountMinor,
-            isApproved: true,
+            isApproved: l.kind !== "credit",
           })),
           settledMinor: 0,
         })
@@ -885,6 +1037,16 @@ export class PrismaBillingRepository implements BillingRepository {
       if (row.status === "void") {
         throw new ConflictError("Cannot reconcile carrier bills on a void invoice.", "invoice_void")
       }
+
+      const invMeta = await tx.invoice.findUniqueOrThrow({
+        where: { id: row.id },
+        select: { shipmentId: true, settledMinor: true },
+      })
+      await assertInvoiceLineEvidenceDocumentsValid(tx, input.lines, {
+        companyId: row.company_id,
+        shipmentId: invMeta.shipmentId,
+        invoiceId: row.id,
+      })
 
       const existingLines = await tx.invoiceLine.findMany({
         where: { invoiceId: row.id },
@@ -954,9 +1116,9 @@ export class PrismaBillingRepository implements BillingRepository {
     const prisma = getPrismaClient()
     return prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<
-        Array<{ id: string; company_id: string; status: InvoiceStatus }>
+        Array<{ id: string; company_id: string; shipment_id: string | null; status: InvoiceStatus }>
       >`
-        SELECT id, company_id, status
+        SELECT id, company_id, shipment_id, status
         FROM invoices
         WHERE id = ${input.invoiceId}::uuid
         FOR UPDATE
@@ -970,7 +1132,20 @@ export class PrismaBillingRepository implements BillingRepository {
         )
       }
 
-      const kind = input.line.kind === "credit" ? "credit" : "surcharge"
+      if (input.line.kind !== "credit" && input.line.kind !== "surcharge") {
+        throw new ValidationError(
+          "Post-issue adjustment lines must have kind 'credit' or 'surcharge'.",
+          {
+            "proposeAdjustmentLine.kind": ["Kind must be 'credit' or 'surcharge'."],
+          },
+        )
+      }
+      await assertInvoiceLineEvidenceDocumentsValid(tx, [input.line], {
+        companyId: row.company_id,
+        shipmentId: row.shipment_id,
+        invoiceId: row.id,
+      })
+      const kind = input.line.kind
       const lastLine = await tx.invoiceLine.findFirst({
         where: { invoiceId: row.id },
         orderBy: [{ sortOrder: "desc" }],
@@ -1044,16 +1219,19 @@ export class PrismaBillingRepository implements BillingRepository {
       `
       const row = locked[0]
       if (!row) throw new NotFoundError("Invoice not found.")
-      if (row.status === "draft" || row.status === "void") {
-        throw new ConflictError(
-          "Post-issue adjustments apply only to issued invoices.",
-          "invoice_not_issued",
-        )
+      if (row.status === "void") {
+        throw new ConflictError("Void invoices cannot be modified.", "invoice_void")
       }
 
       const line = await tx.invoiceLine.findUnique({ where: { id: input.lineId } })
       if (!line || line.invoiceId !== row.id) {
         throw new NotFoundError("Adjustment line not found on this invoice.")
+      }
+      if (row.status === "draft" && line.kind !== "credit") {
+        throw new ConflictError(
+          "Post-issue adjustments apply only to issued invoices.",
+          "invoice_not_issued",
+        )
       }
       if (line.approvedAt !== null) {
         throw new ConflictError(
@@ -1260,9 +1438,15 @@ export class PrismaBillingRepository implements BillingRepository {
 
     return prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<
-        Array<{ id: string; company_id: string; status: InvoiceStatus; total_minor: number }>
+        Array<{
+          id: string
+          company_id: string
+          shipment_id: string | null
+          status: InvoiceStatus
+          total_minor: number
+        }>
       >`
-        SELECT id, company_id, status, total_minor
+        SELECT id, company_id, shipment_id, status, total_minor
         FROM invoices
         WHERE id = ${input.invoiceId}::uuid
         FOR UPDATE
@@ -1271,6 +1455,13 @@ export class PrismaBillingRepository implements BillingRepository {
       if (!row) throw new NotFoundError("Invoice not found.")
 
       const lines = await tx.invoiceLine.findMany({ where: { invoiceId: row.id } })
+      const unapprovedCredit = lines.find((l) => l.kind === "credit" && l.approvedAt === null)
+      if (unapprovedCredit) {
+        throw new ConflictError(
+          "Approve all draft credit lines with a distinct finance lead before issuing.",
+          "unapproved_credit_line",
+        )
+      }
       const hasCustomerLines = lines.some((l) => l.kind !== "carrier_cost" && l.amountMinor > 0)
       assertInvoiceIssuable({
         status: row.status,
@@ -1304,7 +1495,7 @@ export class PrismaBillingRepository implements BillingRepository {
         include: invoiceInclude,
       })
 
-      const recipient = await resolveCompanyBillingRecipient(tx, row.company_id)
+      const recipient = await resolveInvoiceBillingRecipient(tx, row.company_id, row.shipment_id)
       if (recipient.userIds.length > 0) {
         await tx.notification.createMany({
           data: recipient.userIds.map((userId) => ({
@@ -1401,10 +1592,20 @@ export class PrismaBillingRepository implements BillingRepository {
         }
       }
 
+      if (input.method === "online_checkout") {
+        throw new ValidationError(
+          "Online checkout settlements must come from gateway reconciliation.",
+          {
+            method: ["Select a manual settlement method."],
+          },
+        )
+      }
+
       const locked = await tx.$queryRaw<
         Array<{
           id: string
           company_id: string
+          shipment_id: string | null
           invoice_number: string
           currency: string
           status: InvoiceStatus
@@ -1414,7 +1615,7 @@ export class PrismaBillingRepository implements BillingRepository {
           refunded_minor: number
         }>
       >`
-        SELECT id, company_id, invoice_number, currency, status, total_minor, settled_minor, credited_minor, refunded_minor
+        SELECT id, company_id, shipment_id, invoice_number, currency, status, total_minor, settled_minor, credited_minor, refunded_minor
         FROM invoices
         WHERE id = ${input.invoiceId}::uuid
         FOR UPDATE
@@ -1454,7 +1655,11 @@ export class PrismaBillingRepository implements BillingRepository {
           where: { id: input.evidenceDocumentId },
           include: { versions: true },
         })
-        if (!evidenceDoc || evidenceDoc.companyId !== row.company_id) {
+        if (
+          !evidenceDoc ||
+          (evidenceDoc.companyId !== row.company_id &&
+            (!row.shipment_id || evidenceDoc.shipmentId !== row.shipment_id))
+        ) {
           throw new NotFoundError("Settlement evidence document was not found for this company.")
         }
         if (evidenceDoc.invoiceId && evidenceDoc.invoiceId !== row.id) {
@@ -1489,7 +1694,7 @@ export class PrismaBillingRepository implements BillingRepository {
         amountMinor: input.amountMinor,
       })
 
-      const recipient = await resolveCompanyBillingRecipient(tx, row.company_id)
+      const recipient = await resolveInvoiceBillingRecipient(tx, row.company_id, row.shipment_id)
 
       const settlement = await tx.settlement.create({
         data: {
@@ -1827,6 +2032,8 @@ export class PrismaBillingRepository implements BillingRepository {
   async listClaimsForScope(input: {
     readonly companyIds: readonly string[]
     readonly isStaff: boolean
+    readonly status?: ClaimStatus
+    readonly search?: string
     readonly limit: number
     readonly cursor?: BillingListCursor | null
   }): Promise<{ readonly items: readonly ClaimInternal[]; readonly nextCursor: string | null }> {
@@ -1834,29 +2041,44 @@ export class PrismaBillingRepository implements BillingRepository {
     if (input.companyIds.length === 0) return { items: [], nextCursor: null }
     const companyIds = [...input.companyIds]
 
-    const rows = await prisma.claim.findMany({
-      where: {
-        ...(input.isStaff
-          ? { companyId: { in: companyIds } }
-          : {
-              OR: [
-                { companyId: { in: companyIds } },
-                {
-                  shipment: {
-                    parties: { some: { companyId: { in: companyIds }, active: true } },
-                  },
+    const filters: Prisma.ClaimWhereInput[] = [
+      input.isStaff
+        ? { companyId: { in: companyIds } }
+        : {
+            OR: [
+              { companyId: { in: companyIds } },
+              {
+                shipment: {
+                  parties: { some: { companyId: { in: companyIds }, active: true } },
                 },
-              ],
-            }),
-        ...(input.cursor
-          ? {
-              OR: [
-                { createdAt: { lt: input.cursor.createdAt } },
-                { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-              ],
-            }
-          : {}),
-      },
+              },
+            ],
+          },
+    ]
+
+    if (input.status) {
+      filters.push({ status: input.status })
+    }
+    if (input.search) {
+      filters.push({
+        OR: [
+          { reference: { contains: input.search, mode: "insensitive" } },
+          { subject: { contains: input.search, mode: "insensitive" } },
+          { company: { name: { contains: input.search, mode: "insensitive" } } },
+        ],
+      })
+    }
+    if (input.cursor) {
+      filters.push({
+        OR: [
+          { createdAt: { lt: input.cursor.createdAt } },
+          { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+        ],
+      })
+    }
+
+    const rows = await prisma.claim.findMany({
+      where: { AND: filters },
       include: claimInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: input.limit + 1,
@@ -2318,6 +2540,11 @@ export class PrismaBillingRepository implements BillingRepository {
           "claim_not_approved",
         )
       }
+      if (!Number.isInteger(input.settledMinor) || input.settledMinor <= 0) {
+        throw new ValidationError("Settled payout must be positive.", {
+          settledMinor: ["Enter a positive settlement amount."],
+        })
+      }
       if (
         row.calculated_company_share_minor !== null &&
         input.settledMinor > row.calculated_company_share_minor
@@ -2338,6 +2565,39 @@ export class PrismaBillingRepository implements BillingRepository {
           ...(input.decisionReason ? { decisionReason: input.decisionReason } : {}),
         },
         include: claimInclude,
+      })
+
+      const recipient = await resolveCompanyBillingRecipient(tx, row.company_id)
+      if (recipient.userIds.length > 0) {
+        await tx.notification.createMany({
+          data: recipient.userIds.map((userId) => ({
+            userId,
+            companyId: row.company_id,
+            title: `Claim ${row.reference} settled`,
+            body: `Payout ${formatMinorAmount(updated.currency, input.settledMinor)} settled under reference ${input.settlementReference}.`,
+            resourceType: "claim",
+            resourceId: row.id,
+            reference: row.reference,
+          })),
+        })
+      }
+
+      await tx.outboxEvent.create({
+        data: {
+          eventType: BILLING_EVENT_TYPES.NOTIFY_CLAIM_UPDATED,
+          aggregateType: "claim",
+          aggregateId: row.id,
+          payload: {
+            claimId: row.id,
+            claimReference: row.reference,
+            status: "settled",
+            decisionReason:
+              input.decisionReason ??
+              `Payout ${formatMinorAmount(updated.currency, input.settledMinor)} settled (${input.settlementReference}).`,
+            customerEmail: recipient.email,
+            companyName: recipient.billingName,
+          },
+        },
       })
 
       await tx.auditEvent.create({
@@ -2460,33 +2720,54 @@ export class PrismaBillingRepository implements BillingRepository {
     if (input.companyIds.length === 0) return { items: [], nextCursor: null }
     const companyIds = [...input.companyIds]
 
-    const rows = await prisma.invoiceDispute.findMany({
-      where: {
-        ...(input.isStaff
-          ? { companyId: { in: companyIds } }
-          : {
-              OR: [
-                { companyId: { in: companyIds } },
-                {
-                  invoice: {
-                    shipment: {
-                      parties: {
-                        some: { companyId: { in: companyIds }, active: true, role: "payer" },
-                      },
+    const filters: Prisma.InvoiceDisputeWhereInput[] = [
+      input.isStaff
+        ? { companyId: { in: companyIds } }
+        : {
+            OR: [
+              {
+                invoice: {
+                  shipment: {
+                    parties: {
+                      some: { companyId: { in: companyIds }, active: true, role: "payer" },
                     },
                   },
                 },
-              ],
-            }),
-        ...(input.cursor
-          ? {
-              OR: [
-                { createdAt: { lt: input.cursor.createdAt } },
-                { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-              ],
-            }
-          : {}),
-      },
+              },
+              {
+                AND: [
+                  { companyId: { in: companyIds } },
+                  {
+                    NOT: {
+                      invoice: {
+                        shipment: {
+                          parties: {
+                            some: {
+                              active: true,
+                              role: "payer",
+                              companyId: { notIn: companyIds },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+    ]
+    if (input.cursor) {
+      filters.push({
+        OR: [
+          { createdAt: { lt: input.cursor.createdAt } },
+          { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+        ],
+      })
+    }
+
+    const rows = await prisma.invoiceDispute.findMany({
+      where: { AND: filters },
       include: disputeInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: input.limit + 1,
@@ -2600,6 +2881,13 @@ export class PrismaBillingRepository implements BillingRepository {
           where: { id: row.invoice_id },
           include: { lines: true },
         })
+        const remainingCreditableMinor = Math.max(0, inv.totalMinor - inv.creditedMinor)
+        if (appliedAdjustmentMinor > remainingCreditableMinor) {
+          throw new ConflictError(
+            `Dispute adjustment (${appliedAdjustmentMinor}) exceeds remaining creditable invoice amount (${remainingCreditableMinor}).`,
+            "dispute_adjustment_exceeds_invoice",
+          )
+        }
         const lastSort = inv.lines.reduce((max, l) => Math.max(max, l.sortOrder), 0)
         const createdCredit = await tx.invoiceLine.create({
           data: {
@@ -2658,6 +2946,17 @@ export class PrismaBillingRepository implements BillingRepository {
             },
           )
         }
+        const inv = await tx.invoice.findUniqueOrThrow({
+          where: { id: row.invoice_id },
+          select: { totalMinor: true, creditedMinor: true },
+        })
+        const remainingCreditableMinor = Math.max(0, inv.totalMinor - inv.creditedMinor)
+        if (nextAdjustmentMinor > remainingCreditableMinor) {
+          throw new ConflictError(
+            `Dispute adjustment (${nextAdjustmentMinor}) exceeds remaining creditable invoice amount (${remainingCreditableMinor}).`,
+            "dispute_adjustment_exceeds_invoice",
+          )
+        }
         preparedById = input.actorId
         persistedAdjustmentMinor = nextAdjustmentMinor
         persistedStatus = "under_review"
@@ -2689,7 +2988,15 @@ export class PrismaBillingRepository implements BillingRepository {
         include: disputeInclude,
       })
 
-      const recipient = await resolveCompanyBillingRecipient(tx, row.company_id)
+      const invForRecipient = await tx.invoice.findUnique({
+        where: { id: row.invoice_id },
+        select: { shipmentId: true },
+      })
+      const recipient = await resolveInvoiceBillingRecipient(
+        tx,
+        row.company_id,
+        invForRecipient?.shipmentId ?? null,
+      )
       if (recipient.userIds.length > 0) {
         await tx.notification.createMany({
           data: recipient.userIds.map((userId) => ({
@@ -2934,6 +3241,20 @@ export class PrismaBillingRepository implements BillingRepository {
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     })
   }
+
+  async listReservedRefundAmounts(invoiceIds: readonly string[]) {
+    return getPrismaClient().refundRequest.findMany({
+      where: {
+        invoiceId: { in: [...invoiceIds] },
+        status: { in: ["approved", "processing"] },
+      },
+      select: {
+        invoiceId: true,
+        paymentAttemptId: true,
+        approvedAmountMinor: true,
+      },
+    })
+  }
   async listPendingPaymentAttemptIds(limit = 50): Promise<readonly string[]> {
     const prisma = getPrismaClient()
     // Rotate checked records even when the gateway is unavailable or the status is unchanged.
@@ -3135,6 +3456,7 @@ export class PrismaBillingRepository implements BillingRepository {
         data: {
           paymentAttemptId: input.paymentAttemptId,
           provider: input.provider,
+          providerAccountId: input.providerAccountId,
           externalEventId: `checkout:${input.paymentAttemptId}`,
           eventType: "payment.checkout_initiated",
           status: "pending",
@@ -3182,6 +3504,7 @@ export class PrismaBillingRepository implements BillingRepository {
   async finishCheckout(
     id: string,
     session: GatewayCheckoutSessionResult | null,
+    releaseIdempotencyScopeKey?: string,
   ): Promise<PaymentAttemptInternal> {
     return getPrismaClient().$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM payment_attempts WHERE id=${id}::uuid FOR UPDATE`
@@ -3190,6 +3513,9 @@ export class PrismaBillingRepository implements BillingRepository {
         include: paymentAttemptInclude,
       })
       if (row.checkoutUrl || (!session && row.status !== "pending")) return mapPaymentAttempt(row)
+      if (!session && releaseIdempotencyScopeKey) {
+        await tx.idempotencyKey.deleteMany({ where: { scopeKey: releaseIdempotencyScopeKey } })
+      }
       if (
         session &&
         (row.provider !== session.provider ||
@@ -3248,85 +3574,202 @@ export class PrismaBillingRepository implements BillingRepository {
     const prisma = getPrismaClient()
     const now = new Date()
 
-    return prisma.$transaction(async (tx) => {
-      const findMatchingAttemptId = async (): Promise<string | null> => {
-        if (input.paymentAttemptId) {
-          const direct = await tx.paymentAttempt.findUnique({
-            where: { id: input.paymentAttemptId },
-            select: { id: true },
-          })
-          if (direct) return direct.id
-        }
-        if (input.providerSessionId) {
-          const bySession = await tx.paymentAttempt.findUnique({
-            where: {
-              provider_providerAccountId_providerSessionId: {
-                providerAccountId: input.providerAccountId,
-                provider: input.provider,
-                providerSessionId: input.providerSessionId,
-              },
+    const persistFailedWebhookOutsideTx = async (reason: string) => {
+      if (input.source !== "webhook") return
+      try {
+        await prisma.webhookEvent.upsert({
+          where: {
+            provider_providerAccountId_externalEventId: {
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+              externalEventId: input.externalEventId,
             },
-            select: { id: true },
-          })
-          if (bySession) return bySession.id
-        }
-        if (input.providerPaymentId) {
-          const byPayment = await tx.paymentAttempt.findUnique({
-            where: {
-              provider_providerAccountId_providerPaymentId: {
-                providerAccountId: input.providerAccountId,
-                provider: input.provider,
-                providerPaymentId: input.providerPaymentId,
-              },
-            },
-            select: { id: true },
-          })
-          if (byPayment) return byPayment.id
-        }
-        return null
+          },
+          create: {
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+            externalEventId: input.externalEventId,
+            eventType: input.eventType,
+            status: "failed",
+            payload: {
+              ...input.rawPayload,
+              _failureReason: reason,
+            } as Prisma.InputJsonValue,
+            receivedAt: now,
+            processedAt: now,
+          },
+          update: {
+            status: "failed",
+            processedAt: now,
+          },
+        })
+      } catch {
+        // Best-effort durable webhook audit outside rolled-back transaction
       }
+    }
 
-      if (input.source === "webhook") {
-        const insertedWebhook = await tx.$executeRaw`
-          INSERT INTO webhook_events (id, provider, external_event_id, event_type, status, payload, processed_at, received_at)
-          VALUES (
-            gen_random_uuid(),
-            ${input.provider},
-            ${scopedEventId(input.provider, input.providerAccountId, input.externalEventId)},
-            ${input.eventType},
-            'processed',
-            ${JSON.stringify(input.rawPayload)}::jsonb,
-            ${now},
-            ${now}
-          )
-          ON CONFLICT (provider, external_event_id) DO NOTHING
-        `
-        if (insertedWebhook === 0) {
-          const matchedId = await findMatchingAttemptId()
-          const attempt = matchedId
-            ? await tx.paymentAttempt.findUnique({
-                where: { id: matchedId },
-                include: paymentAttemptInclude,
-              })
-            : null
-          return {
-            paymentAttempt: attempt ? mapPaymentAttempt(attempt) : null,
-            duplicateWebhook: true,
-            unmatchedExceptionOpened: false,
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const findMatchingAttemptId = async (): Promise<string | null> => {
+          if (input.paymentAttemptId) {
+            const direct = await tx.paymentAttempt.findUnique({
+              where: { id: input.paymentAttemptId },
+              select: { id: true },
+            })
+            if (direct) return direct.id
+          }
+          if (input.providerSessionId) {
+            const bySession = await tx.paymentAttempt.findUnique({
+              where: {
+                provider_providerAccountId_providerSessionId: {
+                  providerAccountId: input.providerAccountId,
+                  provider: input.provider,
+                  providerSessionId: input.providerSessionId,
+                },
+              },
+              select: { id: true },
+            })
+            if (bySession) return bySession.id
+          }
+          if (input.providerPaymentId) {
+            const byPayment = await tx.paymentAttempt.findUnique({
+              where: {
+                provider_providerAccountId_providerPaymentId: {
+                  providerAccountId: input.providerAccountId,
+                  provider: input.provider,
+                  providerPaymentId: input.providerPaymentId,
+                },
+              },
+              select: { id: true },
+            })
+            if (byPayment) return byPayment.id
+          }
+          return null
+        }
+
+        if (input.source === "webhook") {
+          const insertedWebhook = await tx.$executeRaw`
+            INSERT INTO webhook_events (id, provider, provider_account_id, external_event_id, event_type, status, payload, processed_at, received_at)
+            VALUES (
+              gen_random_uuid(),
+              ${input.provider},
+              ${input.providerAccountId},
+              ${input.externalEventId},
+              ${input.eventType},
+              'processed',
+              ${JSON.stringify(input.rawPayload)}::jsonb,
+              ${now},
+              ${now}
+            )
+            ON CONFLICT (provider, provider_account_id, external_event_id) DO NOTHING
+          `
+          if (insertedWebhook === 0) {
+            const matchedId = await findMatchingAttemptId()
+            const attempt = matchedId
+              ? await tx.paymentAttempt.findUnique({
+                  where: { id: matchedId },
+                  include: paymentAttemptInclude,
+                })
+              : null
+            return {
+              paymentAttempt: attempt ? mapPaymentAttempt(attempt) : null,
+              duplicateWebhook: true,
+              unmatchedExceptionOpened: false,
+            }
           }
         }
-      }
 
-      const targetAttemptId = await findMatchingAttemptId()
-      if (!targetAttemptId) {
+        const targetAttemptId = await findMatchingAttemptId()
+        if (!targetAttemptId) {
+          if (input.source === "webhook") {
+            await tx.webhookEvent.updateMany({
+              where: {
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+                externalEventId: input.externalEventId,
+              },
+              data: { status: "failed", processedAt: now },
+            })
+          }
+          await tx.$executeRaw`
+            INSERT INTO payment_events (
+              id, payment_attempt_id, provider, provider_account_id, external_event_id, event_type, status, amount_minor, currency, payload, occurred_at, created_at
+            ) VALUES (
+              gen_random_uuid(),
+              NULL,
+              ${input.provider},
+              ${input.providerAccountId},
+              ${input.externalEventId},
+              ${input.eventType},
+              ${`unmatched:${input.targetStatus}`},
+              ${input.amountMinor},
+              ${input.currency},
+              ${JSON.stringify(input.rawPayload)}::jsonb,
+              ${input.occurredAt},
+              ${now}
+            )
+            ON CONFLICT (provider, provider_account_id, external_event_id) DO NOTHING
+          `
+          return {
+            paymentAttempt: null,
+            duplicateWebhook: false,
+            unmatchedExceptionOpened: true,
+          }
+        }
+
+        const lockedAttemptRows = await tx.$queryRaw<
+          Array<{
+            id: string
+            reference: string
+            invoice_id: string
+            company_id: string
+            initiated_by_id: string
+            provider: string
+            provider_account_id: string
+            provider_session_id: string
+            provider_payment_id: string | null
+            status: PaymentAttemptStatus
+            currency: string
+            amount_minor: number
+            settlement_id: string | null
+            failure_code: string | null
+            failure_message: string | null
+          }>
+        >`
+          SELECT
+            id,
+            reference,
+            invoice_id,
+            company_id,
+            initiated_by_id,
+            provider,
+            provider_account_id,
+            provider_session_id,
+            provider_payment_id,
+            status,
+            currency,
+            amount_minor,
+            settlement_id,
+            failure_code,
+            failure_message
+          FROM payment_attempts
+          WHERE id = ${targetAttemptId}::uuid
+          FOR UPDATE
+        `
+        const attempt = lockedAttemptRows[0]
+        if (!attempt) {
+          return { paymentAttempt: null, duplicateWebhook: false, unmatchedExceptionOpened: false }
+        }
+
         await tx.$executeRaw`
           INSERT INTO payment_events (
-            id, payment_attempt_id, provider, external_event_id, event_type, status, amount_minor, currency, payload, occurred_at, created_at
+            id, payment_attempt_id, provider, provider_account_id, external_event_id, event_type, status, amount_minor, currency, payload, occurred_at, created_at
           ) VALUES (
             gen_random_uuid(),
-            NULL,
+            ${attempt.id}::uuid,
             ${input.provider},
-            ${scopedEventId(input.provider, input.providerAccountId, input.externalEventId)},
+            ${input.providerAccountId},
+            ${input.externalEventId},
             ${input.eventType},
             ${input.targetStatus},
             ${input.amountMinor},
@@ -3335,138 +3778,69 @@ export class PrismaBillingRepository implements BillingRepository {
             ${input.occurredAt},
             ${now}
           )
-          ON CONFLICT (provider, external_event_id) DO NOTHING
+          ON CONFLICT (provider, provider_account_id, external_event_id) DO NOTHING
         `
-        return {
-          paymentAttempt: null,
-          duplicateWebhook: false,
-          unmatchedExceptionOpened: false,
+
+        if (
+          attempt.provider !== input.provider ||
+          attempt.provider_account_id !== input.providerAccountId
+        )
+          throw new ConflictError(
+            "Payment result belongs to a different provider account.",
+            "payment_account_mismatch",
+          )
+        if (
+          (input.providerSessionId &&
+            !attempt.provider_session_id.startsWith("initializing:") &&
+            input.providerSessionId !== attempt.provider_session_id) ||
+          (input.providerPaymentId &&
+            attempt.provider_payment_id &&
+            input.providerPaymentId !== attempt.provider_payment_id)
+        ) {
+          throw new ConflictError(
+            "Payment result does not match the original checkout.",
+            "payment_reference_mismatch",
+          )
         }
-      }
+        const effectivePaymentId = input.providerPaymentId ?? attempt.provider_payment_id
+        const canTransition = shouldTransitionPaymentStatus(attempt.status, input.targetStatus)
 
-      const lockedAttemptRows = await tx.$queryRaw<
-        Array<{
-          id: string
-          reference: string
-          invoice_id: string
-          company_id: string
-          initiated_by_id: string
-          provider: string
-          provider_account_id: string
-          provider_session_id: string
-          provider_payment_id: string | null
-          status: PaymentAttemptStatus
-          currency: string
-          amount_minor: number
-          settlement_id: string | null
-          failure_code: string | null
-          failure_message: string | null
-        }>
-      >`
-        SELECT
-          id,
-          reference,
-          invoice_id,
-          company_id,
-          initiated_by_id,
-          provider,
-          provider_account_id,
-          provider_session_id,
-          provider_payment_id,
-          status,
-          currency,
-          amount_minor,
-          settlement_id,
-          failure_code,
-          failure_message
-        FROM payment_attempts
-        WHERE id = ${targetAttemptId}::uuid
-        FOR UPDATE
-      `
-      const attempt = lockedAttemptRows[0]
-      if (!attempt) {
-        return { paymentAttempt: null, duplicateWebhook: false, unmatchedExceptionOpened: false }
-      }
-
-      await tx.$executeRaw`
-        INSERT INTO payment_events (
-          id, payment_attempt_id, provider, external_event_id, event_type, status, amount_minor, currency, payload, occurred_at, created_at
-        ) VALUES (
-          gen_random_uuid(),
-          ${attempt.id}::uuid,
-          ${input.provider},
-          ${scopedEventId(input.provider, input.providerAccountId, input.externalEventId)},
-          ${input.eventType},
-          ${input.targetStatus},
-          ${input.amountMinor},
-          ${input.currency},
-          ${JSON.stringify(input.rawPayload)}::jsonb,
-          ${input.occurredAt},
-          ${now}
-        )
-        ON CONFLICT (provider, external_event_id) DO NOTHING
-      `
-
-      if (
-        attempt.provider !== input.provider ||
-        attempt.provider_account_id !== input.providerAccountId
-      )
-        throw new ConflictError(
-          "Payment result belongs to a different provider account.",
-          "payment_account_mismatch",
-        )
-      if (
-        (input.providerSessionId &&
-          !attempt.provider_session_id.startsWith("initializing:") &&
-          input.providerSessionId !== attempt.provider_session_id) ||
-        (input.providerPaymentId &&
-          attempt.provider_payment_id &&
-          input.providerPaymentId !== attempt.provider_payment_id)
-      ) {
-        throw new ConflictError(
-          "Payment result does not match the original checkout.",
-          "payment_reference_mismatch",
-        )
-      }
-      const effectivePaymentId = input.providerPaymentId ?? attempt.provider_payment_id
-      const canTransition = shouldTransitionPaymentStatus(attempt.status, input.targetStatus)
-
-      if (!canTransition) {
-        if (effectivePaymentId && effectivePaymentId !== attempt.provider_payment_id) {
-          await tx.paymentAttempt.update({
+        if (!canTransition) {
+          if (effectivePaymentId && effectivePaymentId !== attempt.provider_payment_id) {
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: { providerPaymentId: effectivePaymentId },
+            })
+          }
+          const refreshed = await tx.paymentAttempt.findUniqueOrThrow({
             where: { id: attempt.id },
-            data: { providerPaymentId: effectivePaymentId },
+            include: paymentAttemptInclude,
           })
+          return {
+            paymentAttempt: mapPaymentAttempt(refreshed),
+            duplicateWebhook: false,
+            unmatchedExceptionOpened: false,
+          }
         }
-        const refreshed = await tx.paymentAttempt.findUniqueOrThrow({
-          where: { id: attempt.id },
-          include: paymentAttemptInclude,
-        })
-        return {
-          paymentAttempt: mapPaymentAttempt(refreshed),
-          duplicateWebhook: false,
-          unmatchedExceptionOpened: false,
-        }
-      }
 
-      let unmatchedExceptionOpened = false
+        let unmatchedExceptionOpened = false
 
-      if (input.targetStatus === "succeeded" && attempt.settlement_id === null) {
-        const lockedInv = await tx.$queryRaw<
-          Array<{
-            id: string
-            company_id: string
-            invoice_number: string
-            shipment_id: string | null
-            booking_id: string | null
-            currency: string
-            status: InvoiceStatus
-            total_minor: number
-            settled_minor: number
-            credited_minor: number
-            refunded_minor: number
-          }>
-        >`
+        if (input.targetStatus === "succeeded" && attempt.settlement_id === null) {
+          const lockedInv = await tx.$queryRaw<
+            Array<{
+              id: string
+              company_id: string
+              invoice_number: string
+              shipment_id: string | null
+              booking_id: string | null
+              currency: string
+              status: InvoiceStatus
+              total_minor: number
+              settled_minor: number
+              credited_minor: number
+              refunded_minor: number
+            }>
+          >`
           SELECT
             id,
             company_id,
@@ -3483,278 +3857,295 @@ export class PrismaBillingRepository implements BillingRepository {
           WHERE id = ${attempt.invoice_id}::uuid
           FOR UPDATE
         `
-        const inv = lockedInv[0]
-        if (!inv) throw new NotFoundError("Invoice not found.")
+          const inv = lockedInv[0]
+          if (!inv) throw new NotFoundError("Invoice not found.")
 
-        const netSettledMinor = Math.max(0, inv.settled_minor - inv.refunded_minor)
-        const remainingBalance = Math.max(
-          0,
-          Math.max(0, inv.total_minor - inv.credited_minor) - netSettledMinor,
-        )
-        const capturedMinor = input.amountMinor ?? attempt.amount_minor
-        const capturedCurrency = (input.currency ?? attempt.currency).toUpperCase()
-        const amountMismatch =
-          capturedMinor !== attempt.amount_minor || capturedCurrency !== inv.currency.toUpperCase()
-        const overBalance =
-          inv.status === "draft" ||
-          inv.status === "void" ||
-          inv.status === "paid" ||
-          attempt.amount_minor > remainingBalance
+          const netSettledMinor = Math.max(0, inv.settled_minor - inv.refunded_minor)
+          const remainingBalance = Math.max(
+            0,
+            Math.max(0, inv.total_minor - inv.credited_minor) - netSettledMinor,
+          )
+          const missingProviderAmounts = input.amountMinor === null || input.currency === null
+          const capturedMinor = input.amountMinor ?? 0
+          const capturedCurrency = (input.currency ?? "").toUpperCase()
+          const amountMismatch =
+            missingProviderAmounts ||
+            capturedMinor !== attempt.amount_minor ||
+            capturedCurrency !== inv.currency.toUpperCase()
+          const overBalance =
+            inv.status === "draft" ||
+            inv.status === "void" ||
+            inv.status === "paid" ||
+            attempt.amount_minor > remainingBalance
 
-        if (amountMismatch || overBalance) {
-          const discrepancyReason = amountMismatch
-            ? `${attempt.reference}: Provider settled ${formatMinorAmount(capturedCurrency, capturedMinor)} but expected ${formatMinorAmount(inv.currency, attempt.amount_minor)}.`
-            : `${attempt.reference}: Online capture of ${formatMinorAmount(inv.currency, attempt.amount_minor)} arrived after ${inv.invoice_number} only had ${formatMinorAmount(inv.currency, remainingBalance)} remaining.`
+          if (amountMismatch || overBalance) {
+            const discrepancyReason = missingProviderAmounts
+              ? `${attempt.reference}: Provider did not report verified capture amount or currency (expected ${formatMinorAmount(inv.currency, attempt.amount_minor)}).`
+              : amountMismatch
+                ? `${attempt.reference}: Provider settled ${formatMinorAmount(capturedCurrency, capturedMinor)} but expected ${formatMinorAmount(inv.currency, attempt.amount_minor)}.`
+                : `${attempt.reference}: Online capture of ${formatMinorAmount(inv.currency, attempt.amount_minor)} arrived after ${inv.invoice_number} only had ${formatMinorAmount(inv.currency, remainingBalance)} remaining.`
 
-          const dedupeKey = `unmatched_settlement:payment_attempt:${attempt.id}`
-          await tx.exceptionItem.upsert({
-            where: { activeDedupeKey: dedupeKey },
-            create: {
-              companyId: attempt.company_id,
-              shipmentId: inv.shipment_id,
-              bookingId: inv.booking_id,
-              exceptionType: "unmatched_settlement",
-              activeDedupeKey: dedupeKey,
-              reason: discrepancyReason,
-              status: "open",
-              nextAction:
-                "Review duplicate or mismatched online payment capture and initiate a refund if needed.",
-            },
-            update: {
-              reason: discrepancyReason,
-              status: "open",
-            },
-          })
-
-          await tx.paymentAttempt.update({
-            where: { id: attempt.id },
-            data: {
-              status: "succeeded",
-              providerPaymentId: effectivePaymentId,
-              settledAt: input.occurredAt,
-              failureCode: amountMismatch ? "capture_discrepancy" : "unmatched_settlement",
-              failureMessage: discrepancyReason,
-            },
-          })
-
-          await tx.auditEvent.create({
-            data: {
-              companyId: attempt.company_id,
-              actorId: input.actorId,
-              action: "billing.payment_unmatched_exception",
-              resourceType: "payment_attempt",
-              resourceId: attempt.id,
-              requestId: input.requestId,
-              metadata: {
-                invoiceId: inv.id,
-                invoiceNumber: inv.invoice_number,
+            const dedupeKey = `unmatched_settlement:payment_attempt:${attempt.id}`
+            await tx.exceptionItem.upsert({
+              where: { activeDedupeKey: dedupeKey },
+              create: {
+                companyId: attempt.company_id,
+                shipmentId: inv.shipment_id,
+                bookingId: inv.booking_id,
+                exceptionType: "unmatched_settlement",
+                activeDedupeKey: dedupeKey,
                 reason: discrepancyReason,
+                status: "open",
+                nextAction:
+                  "Review duplicate or mismatched online payment capture and initiate a refund if needed.",
               },
-            },
-          })
-          unmatchedExceptionOpened = true
+              update: {
+                reason: discrepancyReason,
+                status: "open",
+              },
+            })
+
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: {
+                status: "succeeded",
+                providerPaymentId: effectivePaymentId,
+                settledAt: input.occurredAt,
+                failureCode: amountMismatch ? "capture_discrepancy" : "unmatched_settlement",
+                failureMessage: discrepancyReason,
+              },
+            })
+
+            await tx.auditEvent.create({
+              data: {
+                companyId: attempt.company_id,
+                actorId: input.actorId,
+                action: "billing.payment_unmatched_exception",
+                resourceType: "payment_attempt",
+                resourceId: attempt.id,
+                requestId: input.requestId,
+                metadata: {
+                  invoiceId: inv.id,
+                  invoiceNumber: inv.invoice_number,
+                  reason: discrepancyReason,
+                },
+              },
+            })
+            unmatchedExceptionOpened = true
+          } else {
+            const { nextStatus, nextRemainingMinor } = assertSettlementAllowed({
+              status: inv.status,
+              remainingBalanceMinor: remainingBalance,
+              amountMinor: attempt.amount_minor,
+            })
+
+            const recipient = await resolveInvoiceBillingRecipient(
+              tx,
+              inv.company_id,
+              inv.shipment_id,
+            )
+            const extRef = effectivePaymentId ?? attempt.provider_session_id
+
+            const settlement = await tx.settlement.create({
+              data: {
+                reference: generateBillingReference("STL"),
+                invoiceId: inv.id,
+                companyId: inv.company_id,
+                amountMinor: attempt.amount_minor,
+                currency: inv.currency,
+                method: "online_checkout",
+                externalReference: extRef,
+                evidenceNotes: `Verified ${attempt.provider} payment (${attempt.provider_account_id}) via ${input.source}.`,
+                settledAt: input.occurredAt,
+                recordedById: input.actorId ?? attempt.initiated_by_id,
+              },
+            })
+
+            const receipt = await tx.receipt.create({
+              data: {
+                reference: generateBillingReference("RCT"),
+                settlementId: settlement.id,
+                invoiceId: inv.id,
+                companyId: inv.company_id,
+                invoiceNumberSnapshot: inv.invoice_number,
+                billingNameSnapshot: recipient.billingName,
+                currency: inv.currency,
+                amountMinor: attempt.amount_minor,
+                invoiceTotalMinorSnapshot: inv.total_minor,
+                remainingBalanceMinorSnapshot: nextRemainingMinor,
+                methodSnapshot: "online_checkout",
+                externalReferenceSnapshot: extRef,
+                issuedAt: now,
+              },
+            })
+
+            await tx.invoice.update({
+              where: { id: inv.id },
+              data: {
+                settledMinor: inv.settled_minor + attempt.amount_minor,
+                status: nextStatus,
+              },
+            })
+
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: {
+                status: "succeeded",
+                providerPaymentId: effectivePaymentId,
+                settledAt: input.occurredAt,
+                settlementId: settlement.id,
+                failureCode: null,
+                failureMessage: null,
+              },
+            })
+
+            if (recipient.userIds.length > 0) {
+              await tx.notification.createMany({
+                data: recipient.userIds.map((userId) => ({
+                  userId,
+                  companyId: inv.company_id,
+                  title: `Online payment confirmed for ${inv.invoice_number}`,
+                  body: `Captured ${formatMinorAmount(inv.currency, attempt.amount_minor)} (Receipt ${receipt.reference}). Remaining balance: ${formatMinorAmount(inv.currency, nextRemainingMinor)}.`,
+                  resourceType: "receipt",
+                  resourceId: receipt.id,
+                  reference: receipt.reference,
+                })),
+              })
+            }
+
+            await tx.outboxEvent.create({
+              data: {
+                eventType: BILLING_EVENT_TYPES.NOTIFY_PAYMENT_SUCCEEDED,
+                aggregateType: "payment_attempt",
+                aggregateId: attempt.id,
+                payload: {
+                  paymentAttemptId: attempt.id,
+                  paymentReference: attempt.reference,
+                  invoiceId: inv.id,
+                  invoiceNumber: inv.invoice_number,
+                  receiptReference: receipt.reference,
+                  currency: inv.currency,
+                  amountMinor: attempt.amount_minor,
+                  remainingBalanceMinor: nextRemainingMinor,
+                  customerEmail: recipient.email,
+                  companyName: recipient.billingName,
+                },
+              },
+            })
+
+            await tx.auditEvent.create({
+              data: {
+                companyId: inv.company_id,
+                actorId: input.actorId,
+                action: "billing.payment_succeeded",
+                resourceType: "payment_attempt",
+                resourceId: attempt.id,
+                requestId: input.requestId,
+                metadata: {
+                  invoiceId: inv.id,
+                  settlementId: settlement.id,
+                  receiptId: receipt.id,
+                  provider: attempt.provider,
+                  amountMinor: attempt.amount_minor,
+                  source: input.source,
+                },
+              },
+            })
+          }
         } else {
-          const { nextStatus, nextRemainingMinor } = assertSettlementAllowed({
-            status: inv.status,
-            remainingBalanceMinor: remainingBalance,
-            amountMinor: attempt.amount_minor,
-          })
-
-          const recipient = await resolveCompanyBillingRecipient(tx, inv.company_id)
-          const extRef = effectivePaymentId ?? attempt.provider_session_id
-
-          const settlement = await tx.settlement.create({
-            data: {
-              reference: generateBillingReference("STL"),
-              invoiceId: inv.id,
-              companyId: inv.company_id,
-              amountMinor: attempt.amount_minor,
-              currency: inv.currency,
-              method: "online_checkout",
-              externalReference: extRef,
-              evidenceNotes: `Verified ${attempt.provider} payment (${attempt.provider_account_id}) via ${input.source}.`,
-              settledAt: input.occurredAt,
-              recordedById: input.actorId ?? attempt.initiated_by_id,
-            },
-          })
-
-          const receipt = await tx.receipt.create({
-            data: {
-              reference: generateBillingReference("RCT"),
-              settlementId: settlement.id,
-              invoiceId: inv.id,
-              companyId: inv.company_id,
-              invoiceNumberSnapshot: inv.invoice_number,
-              billingNameSnapshot: recipient.billingName,
-              currency: inv.currency,
-              amountMinor: attempt.amount_minor,
-              invoiceTotalMinorSnapshot: inv.total_minor,
-              remainingBalanceMinorSnapshot: nextRemainingMinor,
-              methodSnapshot: "online_checkout",
-              externalReferenceSnapshot: extRef,
-              issuedAt: now,
-            },
-          })
-
-          await tx.invoice.update({
-            where: { id: inv.id },
-            data: {
-              settledMinor: inv.settled_minor + attempt.amount_minor,
-              status: nextStatus,
-            },
-          })
-
           await tx.paymentAttempt.update({
             where: { id: attempt.id },
             data: {
-              status: "succeeded",
+              status: input.targetStatus,
               providerPaymentId: effectivePaymentId,
-              settledAt: input.occurredAt,
-              settlementId: settlement.id,
-              failureCode: null,
-              failureMessage: null,
+              failureCode: input.failureCode ?? attempt.failure_code,
+              failureMessage: input.failureMessage ?? attempt.failure_message,
             },
           })
 
-          if (recipient.userIds.length > 0) {
-            await tx.notification.createMany({
-              data: recipient.userIds.map((userId) => ({
-                userId,
-                companyId: inv.company_id,
-                title: `Online payment confirmed for ${inv.invoice_number}`,
-                body: `Captured ${formatMinorAmount(inv.currency, attempt.amount_minor)} (Receipt ${receipt.reference}). Remaining balance: ${formatMinorAmount(inv.currency, nextRemainingMinor)}.`,
-                resourceType: "receipt",
-                resourceId: receipt.id,
-                reference: receipt.reference,
-              })),
+          if (input.targetStatus === "failed") {
+            const inv = await tx.invoice.findUnique({
+              where: { id: attempt.invoice_id },
+              select: { invoiceNumber: true, shipmentId: true },
+            })
+            const recipient = await resolveInvoiceBillingRecipient(
+              tx,
+              attempt.company_id,
+              inv?.shipmentId ?? null,
+            )
+
+            if (recipient.userIds.length > 0) {
+              await tx.notification.createMany({
+                data: recipient.userIds.map((userId) => ({
+                  userId,
+                  companyId: attempt.company_id,
+                  title: `Online payment failed for ${inv?.invoiceNumber ?? attempt.reference}`,
+                  body:
+                    input.failureMessage ??
+                    "The payment provider declined or could not complete this checkout attempt.",
+                  resourceType: "payment_attempt",
+                  resourceId: attempt.id,
+                  reference: attempt.reference,
+                })),
+              })
+            }
+
+            await tx.outboxEvent.create({
+              data: {
+                eventType: BILLING_EVENT_TYPES.NOTIFY_PAYMENT_FAILED,
+                aggregateType: "payment_attempt",
+                aggregateId: attempt.id,
+                payload: {
+                  paymentAttemptId: attempt.id,
+                  paymentReference: attempt.reference,
+                  invoiceId: attempt.invoice_id,
+                  invoiceNumber: inv?.invoiceNumber ?? attempt.reference,
+                  currency: attempt.currency,
+                  amountMinor: attempt.amount_minor,
+                  failureMessage:
+                    input.failureMessage ?? "Provider declined or cancelled the checkout.",
+                  customerEmail: recipient.email,
+                  companyName: recipient.billingName,
+                },
+              },
             })
           }
 
-          await tx.outboxEvent.create({
-            data: {
-              eventType: BILLING_EVENT_TYPES.NOTIFY_PAYMENT_SUCCEEDED,
-              aggregateType: "payment_attempt",
-              aggregateId: attempt.id,
-              payload: {
-                paymentAttemptId: attempt.id,
-                paymentReference: attempt.reference,
-                invoiceId: inv.id,
-                invoiceNumber: inv.invoice_number,
-                receiptReference: receipt.reference,
-                currency: inv.currency,
-                amountMinor: attempt.amount_minor,
-                remainingBalanceMinor: nextRemainingMinor,
-                customerEmail: recipient.email,
-                companyName: recipient.billingName,
-              },
-            },
-          })
-
           await tx.auditEvent.create({
             data: {
-              companyId: inv.company_id,
+              companyId: attempt.company_id,
               actorId: input.actorId,
-              action: "billing.payment_succeeded",
+              action: `billing.payment_${input.targetStatus}`,
               resourceType: "payment_attempt",
               resourceId: attempt.id,
               requestId: input.requestId,
               metadata: {
-                invoiceId: inv.id,
-                settlementId: settlement.id,
-                receiptId: receipt.id,
                 provider: attempt.provider,
-                amountMinor: attempt.amount_minor,
+                targetStatus: input.targetStatus,
+                failureCode: input.failureCode,
                 source: input.source,
               },
             },
           })
         }
-      } else {
-        await tx.paymentAttempt.update({
+
+        const refreshed = await tx.paymentAttempt.findUniqueOrThrow({
           where: { id: attempt.id },
-          data: {
-            status: input.targetStatus,
-            providerPaymentId: effectivePaymentId,
-            failureCode: input.failureCode ?? attempt.failure_code,
-            failureMessage: input.failureMessage ?? attempt.failure_message,
-          },
+          include: paymentAttemptInclude,
         })
 
-        if (input.targetStatus === "failed") {
-          const [inv, recipient] = await Promise.all([
-            tx.invoice.findUnique({
-              where: { id: attempt.invoice_id },
-              select: { invoiceNumber: true },
-            }),
-            resolveCompanyBillingRecipient(tx, attempt.company_id),
-          ])
-
-          if (recipient.userIds.length > 0) {
-            await tx.notification.createMany({
-              data: recipient.userIds.map((userId) => ({
-                userId,
-                companyId: attempt.company_id,
-                title: `Online payment failed for ${inv?.invoiceNumber ?? attempt.reference}`,
-                body:
-                  input.failureMessage ??
-                  "The payment provider declined or could not complete this checkout attempt.",
-                resourceType: "payment_attempt",
-                resourceId: attempt.id,
-                reference: attempt.reference,
-              })),
-            })
-          }
-
-          await tx.outboxEvent.create({
-            data: {
-              eventType: BILLING_EVENT_TYPES.NOTIFY_PAYMENT_FAILED,
-              aggregateType: "payment_attempt",
-              aggregateId: attempt.id,
-              payload: {
-                paymentAttemptId: attempt.id,
-                paymentReference: attempt.reference,
-                invoiceId: attempt.invoice_id,
-                invoiceNumber: inv?.invoiceNumber ?? attempt.reference,
-                currency: attempt.currency,
-                amountMinor: attempt.amount_minor,
-                failureMessage:
-                  input.failureMessage ?? "Provider declined or cancelled the checkout.",
-                customerEmail: recipient.email,
-                companyName: recipient.billingName,
-              },
-            },
-          })
+        return {
+          paymentAttempt: mapPaymentAttempt(refreshed),
+          duplicateWebhook: false,
+          unmatchedExceptionOpened,
         }
-
-        await tx.auditEvent.create({
-          data: {
-            companyId: attempt.company_id,
-            actorId: input.actorId,
-            action: `billing.payment_${input.targetStatus}`,
-            resourceType: "payment_attempt",
-            resourceId: attempt.id,
-            requestId: input.requestId,
-            metadata: {
-              provider: attempt.provider,
-              targetStatus: input.targetStatus,
-              failureCode: input.failureCode,
-              source: input.source,
-            },
-          },
-        })
-      }
-
-      const refreshed = await tx.paymentAttempt.findUniqueOrThrow({
-        where: { id: attempt.id },
-        include: paymentAttemptInclude,
       })
-
-      return {
-        paymentAttempt: mapPaymentAttempt(refreshed),
-        duplicateWebhook: false,
-        unmatchedExceptionOpened,
-      }
-    })
+    } catch (error) {
+      await persistFailedWebhookOutsideTx(
+        error instanceof Error ? error.message : "Payment webhook transaction failed.",
+      )
+      throw error
+    }
   }
 
   async createRefundRequestAtomic(input: {
@@ -3881,7 +4272,6 @@ export class PrismaBillingRepository implements BillingRepository {
       ? { companyId: { in: [...input.companyIds] } }
       : {
           OR: [
-            { companyId: { in: [...input.companyIds] } },
             {
               invoice: {
                 shipment: {
@@ -3890,6 +4280,26 @@ export class PrismaBillingRepository implements BillingRepository {
                   },
                 },
               },
+            },
+            {
+              AND: [
+                { companyId: { in: [...input.companyIds] } },
+                {
+                  NOT: {
+                    invoice: {
+                      shipment: {
+                        parties: {
+                          some: {
+                            active: true,
+                            role: "payer",
+                            companyId: { notIn: [...input.companyIds] },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
             },
           ],
         }
@@ -3921,7 +4331,10 @@ export class PrismaBillingRepository implements BillingRepository {
     const last = pageRows[pageRows.length - 1]
     const nextCursor =
       hasMore && last
-        ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`, "utf8").toString("base64")
+        ? Buffer.from(
+            JSON.stringify({ createdAt: last.createdAt.toISOString(), id: last.id }),
+            "utf8",
+          ).toString("base64url")
         : null
 
     return { items: pageRows.map(mapRefundRequest), nextCursor }
@@ -4053,7 +4466,12 @@ export class PrismaBillingRepository implements BillingRepository {
       `
       const row = locked[0]
       if (!row) throw new NotFoundError("Refund request not found.")
-      if (row.status === "succeeded" || row.status === "declined" || row.status === "processing") {
+      if (
+        row.status === "approved" ||
+        row.status === "succeeded" ||
+        row.status === "declined" ||
+        row.status === "processing"
+      ) {
         throw new ConflictError(
           `Cannot decline refund request in status ${row.status}.`,
           "refund_invalid_status",
@@ -4354,93 +4772,139 @@ export class PrismaBillingRepository implements BillingRepository {
     const prisma = getPrismaClient()
     const now = new Date()
 
-    return prisma.$transaction(async (tx) => {
-      const findTargetTransaction = async (): Promise<{
-        id: string
-        refundRequestId: string
-      } | null> => {
-        if (input.refundTransactionId) {
-          const byId = await tx.refundTransaction.findUnique({
-            where: { id: input.refundTransactionId },
-            select: { id: true, refundRequestId: true },
-          })
-          if (byId) return byId
-        }
-        if (input.providerRefundId) {
-          const byProvider = await tx.refundTransaction.findUnique({
-            where: {
-              provider_providerAccountId_providerRefundId: {
-                providerAccountId: input.providerAccountId,
-                provider: input.provider,
-                providerRefundId: input.providerRefundId,
-              },
+    const persistFailedWebhookOutsideTx = async (reason: string) => {
+      if (input.source !== "webhook" || !input.externalEventId) return
+      try {
+        await prisma.webhookEvent.upsert({
+          where: {
+            provider_providerAccountId_externalEventId: {
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+              externalEventId: input.externalEventId,
             },
-            select: { id: true, refundRequestId: true },
-          })
-          if (byProvider) return byProvider
-        }
-        if (input.refundRequestId) {
-          const latestForRequest = await tx.refundTransaction.findFirst({
-            where: { refundRequestId: input.refundRequestId },
-            orderBy: [{ createdAt: "desc" }],
-            select: { id: true, refundRequestId: true },
-          })
-          if (latestForRequest) return latestForRequest
-        }
-        return null
+          },
+          create: {
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+            externalEventId: input.externalEventId,
+            eventType: input.eventType,
+            status: "failed",
+            payload: {
+              ...input.rawPayload,
+              _failureReason: reason,
+            } as Prisma.InputJsonValue,
+            receivedAt: now,
+            processedAt: now,
+          },
+          update: {
+            status: "failed",
+            processedAt: now,
+          },
+        })
+      } catch {
+        // Best-effort durable webhook audit outside rolled-back transaction
       }
+    }
 
-      if (input.source === "webhook" && input.externalEventId) {
-        const insertedWebhook = await tx.$executeRaw`
-          INSERT INTO webhook_events (id, provider, external_event_id, event_type, status, payload, processed_at, received_at)
-          VALUES (
-            gen_random_uuid(),
-            ${input.provider},
-            ${scopedEventId(input.provider, input.providerAccountId, input.externalEventId)},
-            ${input.eventType},
-            'processed',
-            ${JSON.stringify(input.rawPayload)}::jsonb,
-            ${now},
-            ${now}
-          )
-          ON CONFLICT (provider, external_event_id) DO NOTHING
-        `
-        if (insertedWebhook === 0) {
-          const target = await findTargetTransaction()
-          const existing = target
-            ? await tx.refundRequest.findUnique({
-                where: { id: target.refundRequestId },
-                include: refundRequestInclude,
-              })
-            : null
-          return {
-            refund: existing ? mapRefundRequest(existing) : null,
-            duplicateWebhook: true,
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const findTargetTransaction = async (): Promise<{
+          id: string
+          refundRequestId: string
+        } | null> => {
+          if (input.refundTransactionId) {
+            const byId = await tx.refundTransaction.findUnique({
+              where: { id: input.refundTransactionId },
+              select: { id: true, refundRequestId: true },
+            })
+            if (byId) return byId
+          }
+          if (input.providerRefundId) {
+            const byProvider = await tx.refundTransaction.findUnique({
+              where: {
+                provider_providerAccountId_providerRefundId: {
+                  providerAccountId: input.providerAccountId,
+                  provider: input.provider,
+                  providerRefundId: input.providerRefundId,
+                },
+              },
+              select: { id: true, refundRequestId: true },
+            })
+            if (byProvider) return byProvider
+          }
+          if (input.refundRequestId) {
+            const latestForRequest = await tx.refundTransaction.findFirst({
+              where: { refundRequestId: input.refundRequestId },
+              orderBy: [{ createdAt: "desc" }],
+              select: { id: true, refundRequestId: true },
+            })
+            if (latestForRequest) return latestForRequest
+          }
+          return null
+        }
+
+        if (input.source === "webhook" && input.externalEventId) {
+          const insertedWebhook = await tx.$executeRaw`
+            INSERT INTO webhook_events (id, provider, provider_account_id, external_event_id, event_type, status, payload, processed_at, received_at)
+            VALUES (
+              gen_random_uuid(),
+              ${input.provider},
+              ${input.providerAccountId},
+              ${input.externalEventId},
+              ${input.eventType},
+              'processed',
+              ${JSON.stringify(input.rawPayload)}::jsonb,
+              ${now},
+              ${now}
+            )
+            ON CONFLICT (provider, provider_account_id, external_event_id) DO NOTHING
+          `
+          if (insertedWebhook === 0) {
+            const target = await findTargetTransaction()
+            const existing = target
+              ? await tx.refundRequest.findUnique({
+                  where: { id: target.refundRequestId },
+                  include: refundRequestInclude,
+                })
+              : null
+            return {
+              refund: existing ? mapRefundRequest(existing) : null,
+              duplicateWebhook: true,
+            }
           }
         }
-      }
 
-      const target = await findTargetTransaction()
-      if (!target) {
-        return { refund: null, duplicateWebhook: false }
-      }
+        const target = await findTargetTransaction()
+        if (!target) {
+          if (input.source === "webhook" && input.externalEventId) {
+            await tx.webhookEvent.updateMany({
+              where: {
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+                externalEventId: input.externalEventId,
+              },
+              data: { status: "failed", processedAt: now },
+            })
+          }
+          return { refund: null, duplicateWebhook: false }
+        }
 
-      const lockedTxRows = await tx.$queryRaw<
-        Array<{
-          id: string
-          refund_request_id: string
-          invoice_id: string
-          company_id: string
-          payment_attempt_id: string | null
-          amount_minor: number
-          status: string
-          provider: string
-          provider_account_id: string
-          currency: string
-          failure_code: string | null
-          provider_refund_id: string | null
-        }>
-      >`
+        const lockedTxRows = await tx.$queryRaw<
+          Array<{
+            id: string
+            refund_request_id: string
+            invoice_id: string
+            company_id: string
+            payment_attempt_id: string | null
+            amount_minor: number
+            status: string
+            provider: string
+            provider_account_id: string
+            currency: string
+            failure_code: string | null
+            provider_refund_id: string | null
+          }>
+        >`
         SELECT
           id,
           refund_request_id,
@@ -4454,299 +4918,309 @@ export class PrismaBillingRepository implements BillingRepository {
         WHERE id = ${target.id}::uuid
         FOR UPDATE
       `
-      const refundTx = lockedTxRows[0]
-      if (!refundTx) return { refund: null, duplicateWebhook: false }
+        const refundTx = lockedTxRows[0]
+        if (!refundTx) return { refund: null, duplicateWebhook: false }
 
-      const lockedReqRows = await tx.$queryRaw<
-        Array<{ id: string; reference: string; status: string; company_id: string }>
-      >`
+        const lockedReqRows = await tx.$queryRaw<
+          Array<{ id: string; reference: string; status: string; company_id: string }>
+        >`
         SELECT id, reference, status, company_id
         FROM refund_requests
         WHERE id = ${refundTx.refund_request_id}::uuid
         FOR UPDATE
       `
-      const refundReq = lockedReqRows[0]
-      if (!refundReq) return { refund: null, duplicateWebhook: false }
+        const refundReq = lockedReqRows[0]
+        if (!refundReq) return { refund: null, duplicateWebhook: false }
 
-      if (
-        refundTx.provider !== input.provider ||
-        refundTx.provider_account_id !== input.providerAccountId ||
-        (input.refundTransactionId && input.refundTransactionId !== refundTx.id) ||
-        (input.refundRequestId && input.refundRequestId !== refundReq.id) ||
-        (input.providerRefundId &&
-          refundTx.provider_refund_id &&
-          refundTx.provider_refund_id !== input.providerRefundId)
-      ) {
-        throw new ConflictError(
-          "Refund result does not match the reserved transaction.",
-          "refund_reference_mismatch",
-        )
-      }
-      if (refundTx.status !== "pending") {
-        const refreshed = await tx.refundRequest.findUniqueOrThrow({
-          where: { id: refundReq.id },
-          include: refundRequestInclude,
-        })
-        return { refund: mapRefundRequest(refreshed), duplicateWebhook: false }
-      }
+        if (
+          refundTx.provider !== input.provider ||
+          refundTx.provider_account_id !== input.providerAccountId ||
+          (input.refundTransactionId && input.refundTransactionId !== refundTx.id) ||
+          (input.refundRequestId && input.refundRequestId !== refundReq.id) ||
+          (input.providerRefundId &&
+            refundTx.provider_refund_id &&
+            refundTx.provider_refund_id !== input.providerRefundId)
+        ) {
+          throw new ConflictError(
+            "Refund result does not match the reserved transaction.",
+            "refund_reference_mismatch",
+          )
+        }
+        if (refundTx.status !== "pending") {
+          const refreshed = await tx.refundRequest.findUniqueOrThrow({
+            where: { id: refundReq.id },
+            include: refundRequestInclude,
+          })
+          return { refund: mapRefundRequest(refreshed), duplicateWebhook: false }
+        }
 
-      const mismatch =
-        input.targetStatus === "succeeded" &&
-        (input.amountMinor !== refundTx.amount_minor ||
-          input.currency?.toUpperCase() !== refundTx.currency.toUpperCase() ||
-          !(input.providerRefundId || refundTx.provider_refund_id))
-      if (input.targetStatus === "pending" || mismatch) {
-        const failureCode = mismatch ? "refund_result_mismatch" : input.failureCode
-        const failureMessage = mismatch
-          ? "Verify the provider refund amount, currency and reference before settlement."
-          : input.failureMessage
-        if (failureCode && failureCode !== refundTx.failure_code)
-          await tx.auditEvent.create({
-            data: {
-              companyId: refundReq.company_id,
-              actorId: input.actorId,
-              action: "billing.refund_requires_reconciliation",
-              resourceType: "refund_request",
-              resourceId: refundReq.id,
-              requestId: input.requestId,
-              metadata: {
-                refundTransactionId: refundTx.id,
-                failureCode,
-                reportedAmountMinor: input.amountMinor,
-                reportedCurrency: input.currency,
+        const mismatch =
+          input.targetStatus === "succeeded" &&
+          (input.amountMinor !== refundTx.amount_minor ||
+            input.currency?.toUpperCase() !== refundTx.currency.toUpperCase() ||
+            !(input.providerRefundId || refundTx.provider_refund_id))
+        if (input.targetStatus === "pending" || mismatch) {
+          const failureCode = mismatch ? "refund_result_mismatch" : input.failureCode
+          const failureMessage = mismatch
+            ? "Verify the provider refund amount, currency and reference before settlement."
+            : input.failureMessage
+          if (failureCode && failureCode !== refundTx.failure_code)
+            await tx.auditEvent.create({
+              data: {
+                companyId: refundReq.company_id,
+                actorId: input.actorId,
+                action: "billing.refund_requires_reconciliation",
+                resourceType: "refund_request",
+                resourceId: refundReq.id,
+                requestId: input.requestId,
+                metadata: {
+                  refundTransactionId: refundTx.id,
+                  failureCode,
+                  reportedAmountMinor: input.amountMinor,
+                  reportedCurrency: input.currency,
+                },
               },
+            })
+          await tx.refundTransaction.update({
+            where: { id: refundTx.id },
+            data: {
+              failureCode,
+              failureMessage,
+              providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
             },
           })
-        await tx.refundTransaction.update({
-          where: { id: refundTx.id },
-          data: {
-            failureCode,
-            failureMessage,
-            providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
-          },
-        })
-      } else if (input.targetStatus === "succeeded") {
-        const lockedInv = await tx.$queryRaw<
-          Array<{
-            id: string
-            invoice_number: string
-            currency: string
-            status: InvoiceStatus
-            total_minor: number
-            credited_minor: number
-            settled_minor: number
-            refunded_minor: number
-          }>
-        >`
+        } else if (input.targetStatus === "succeeded") {
+          const lockedInv = await tx.$queryRaw<
+            Array<{
+              id: string
+              invoice_number: string
+              currency: string
+              status: InvoiceStatus
+              total_minor: number
+              credited_minor: number
+              settled_minor: number
+              refunded_minor: number
+            }>
+          >`
           SELECT id, invoice_number, currency, status, total_minor, credited_minor, settled_minor, refunded_minor
           FROM invoices
           WHERE id = ${refundTx.invoice_id}::uuid
           FOR UPDATE
         `
-        const inv = lockedInv[0]
-        if (!inv) throw new NotFoundError("Invoice not found.")
+          const inv = lockedInv[0]
+          if (!inv) throw new NotFoundError("Invoice not found.")
 
-        const applyMinor = refundTx.amount_minor
-        const capture = refundTx.payment_attempt_id
-          ? await tx.paymentAttempt.findUniqueOrThrow({
-              where: { id: refundTx.payment_attempt_id },
-              select: { settlementId: true, amountMinor: true, refundedMinor: true },
-            })
-          : null
-        const unmatched = !!capture && !capture.settlementId
-        const nextInvoiceRefundedMinor = inv.refunded_minor + (unmatched ? 0 : applyMinor)
-        const { nextStatus } = unmatched
-          ? { nextStatus: inv.status }
-          : resolveInvoiceStatusAfterBalanceChange({
-              totalMinor: inv.total_minor,
-              creditedMinor: inv.credited_minor,
-              settledMinor: inv.settled_minor,
-              refundedMinor: nextInvoiceRefundedMinor,
-              currentStatus: inv.status,
-            })
+          const applyMinor = refundTx.amount_minor
+          const capture = refundTx.payment_attempt_id
+            ? await tx.paymentAttempt.findUniqueOrThrow({
+                where: { id: refundTx.payment_attempt_id },
+                select: { settlementId: true, amountMinor: true, refundedMinor: true },
+              })
+            : null
+          const unmatched = !!capture && !capture.settlementId
+          const nextInvoiceRefundedMinor = inv.refunded_minor + (unmatched ? 0 : applyMinor)
+          const { nextStatus } = unmatched
+            ? { nextStatus: inv.status }
+            : resolveInvoiceStatusAfterBalanceChange({
+                totalMinor: inv.total_minor,
+                creditedMinor: inv.credited_minor,
+                settledMinor: inv.settled_minor,
+                refundedMinor: nextInvoiceRefundedMinor,
+                currentStatus: inv.status,
+              })
 
-        await tx.refundTransaction.update({
-          where: { id: refundTx.id },
-          data: {
-            status: "succeeded",
-            providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
-            settledAt: input.occurredAt,
-            failureCode: null,
-            failureMessage: null,
-          },
-        })
-
-        await tx.refundRequest.update({
-          where: { id: refundReq.id },
-          data: {
-            status: "succeeded",
-            refundedMinor: applyMinor,
-            decidedAt: input.occurredAt,
-          },
-        })
-
-        if (!unmatched)
-          await tx.invoice.update({
-            where: { id: inv.id },
+          await tx.refundTransaction.update({
+            where: { id: refundTx.id },
             data: {
-              refundedMinor: nextInvoiceRefundedMinor,
-              status: nextStatus,
+              status: "succeeded",
+              providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
+              settledAt: input.occurredAt,
+              failureCode: null,
+              failureMessage: null,
             },
           })
 
-        if (refundTx.payment_attempt_id) {
-          if (unmatched && capture && capture.refundedMinor + applyMinor === capture.amountMinor) {
-            await tx.exceptionItem.updateMany({
-              where: {
-                activeDedupeKey:
-                  "unmatched_settlement:payment_attempt:" + refundTx.payment_attempt_id,
-              },
+          await tx.refundRequest.update({
+            where: { id: refundReq.id },
+            data: {
+              status: "succeeded",
+              refundedMinor: applyMinor,
+              decidedAt: input.occurredAt,
+            },
+          })
+
+          if (!unmatched)
+            await tx.invoice.update({
+              where: { id: inv.id },
               data: {
-                activeDedupeKey: null,
-                status: "resolved",
-                resolvedAt: now,
-                resolvedById: input.actorId,
-                nextAction: null,
+                refundedMinor: nextInvoiceRefundedMinor,
+                status: nextStatus,
+              },
+            })
+
+          if (refundTx.payment_attempt_id) {
+            if (
+              unmatched &&
+              capture &&
+              capture.refundedMinor + applyMinor === capture.amountMinor
+            ) {
+              await tx.exceptionItem.updateMany({
+                where: {
+                  activeDedupeKey:
+                    "unmatched_settlement:payment_attempt:" + refundTx.payment_attempt_id,
+                },
+                data: {
+                  activeDedupeKey: null,
+                  status: "resolved",
+                  resolvedAt: now,
+                  resolvedById: input.actorId,
+                  nextAction: null,
+                },
+              })
+            }
+            await tx.paymentAttempt.update({
+              where: { id: refundTx.payment_attempt_id },
+              data: {
+                refundedMinor: { increment: applyMinor },
               },
             })
           }
-          await tx.paymentAttempt.update({
-            where: { id: refundTx.payment_attempt_id },
+
+          const recipient = await resolveCompanyBillingRecipient(tx, refundReq.company_id)
+          if (recipient.userIds.length > 0) {
+            await tx.notification.createMany({
+              data: recipient.userIds.map((userId) => ({
+                userId,
+                companyId: refundReq.company_id,
+                title: `Refund ${refundReq.reference} completed`,
+                body: `Refunded ${formatMinorAmount(inv.currency, applyMinor)} on invoice ${inv.invoice_number}.`,
+                resourceType: "refund_request",
+                resourceId: refundReq.id,
+                reference: refundReq.reference,
+              })),
+            })
+          }
+
+          await tx.outboxEvent.create({
             data: {
-              refundedMinor: { increment: applyMinor },
+              eventType: BILLING_EVENT_TYPES.NOTIFY_REFUND_UPDATED,
+              aggregateType: "refund_request",
+              aggregateId: refundReq.id,
+              payload: {
+                refundId: refundReq.id,
+                refundReference: refundReq.reference,
+                invoiceNumber: inv.invoice_number,
+                status: "succeeded",
+                currency: inv.currency,
+                amountMinor: applyMinor,
+                customerEmail: recipient.email,
+                companyName: recipient.billingName,
+              },
             },
           })
-        }
 
-        const recipient = await resolveCompanyBillingRecipient(tx, refundReq.company_id)
-        if (recipient.userIds.length > 0) {
-          await tx.notification.createMany({
-            data: recipient.userIds.map((userId) => ({
-              userId,
+          await tx.auditEvent.create({
+            data: {
               companyId: refundReq.company_id,
-              title: `Refund ${refundReq.reference} completed`,
-              body: `Refunded ${formatMinorAmount(inv.currency, applyMinor)} on invoice ${inv.invoice_number}.`,
+              actorId: input.actorId,
+              action: "billing.refund_succeeded",
               resourceType: "refund_request",
               resourceId: refundReq.id,
-              reference: refundReq.reference,
-            })),
-          })
-        }
-
-        await tx.outboxEvent.create({
-          data: {
-            eventType: BILLING_EVENT_TYPES.NOTIFY_REFUND_UPDATED,
-            aggregateType: "refund_request",
-            aggregateId: refundReq.id,
-            payload: {
-              refundId: refundReq.id,
-              refundReference: refundReq.reference,
-              invoiceNumber: inv.invoice_number,
-              status: "succeeded",
-              currency: inv.currency,
-              amountMinor: applyMinor,
-              customerEmail: recipient.email,
-              companyName: recipient.billingName,
+              requestId: input.requestId,
+              metadata: {
+                refundTransactionId: refundTx.id,
+                providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
+                amountMinor: applyMinor,
+                nextInvoiceStatus: nextStatus,
+              },
             },
-          },
-        })
-
-        await tx.auditEvent.create({
-          data: {
-            companyId: refundReq.company_id,
-            actorId: input.actorId,
-            action: "billing.refund_succeeded",
-            resourceType: "refund_request",
-            resourceId: refundReq.id,
-            requestId: input.requestId,
-            metadata: {
-              refundTransactionId: refundTx.id,
-              providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
-              amountMinor: applyMinor,
-              nextInvoiceStatus: nextStatus,
-            },
-          },
-        })
-      } else if (input.targetStatus === "failed") {
-        await tx.refundTransaction.update({
-          where: { id: refundTx.id },
-          data: {
-            status: "failed",
-            providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
-            failureCode: input.failureCode ?? "refund_failed",
-            failureMessage: input.failureMessage ?? "Provider rejected refund.",
-          },
-        })
-
-        await tx.refundRequest.update({
-          where: { id: refundReq.id },
-          data: {
-            status: "failed",
-            decidedAt: input.occurredAt,
-          },
-        })
-
-        const [inv, recipient] = await Promise.all([
-          tx.invoice.findUnique({
-            where: { id: refundTx.invoice_id },
-            select: { invoiceNumber: true },
-          }),
-          resolveCompanyBillingRecipient(tx, refundReq.company_id),
-        ])
-
-        if (recipient.userIds.length > 0) {
-          await tx.notification.createMany({
-            data: recipient.userIds.map((userId) => ({
-              userId,
-              companyId: refundReq.company_id,
-              title: `Refund ${refundReq.reference} failed`,
-              body: input.failureMessage ?? "The payment provider could not execute this refund.",
-              resourceType: "refund_request",
-              resourceId: refundReq.id,
-              reference: refundReq.reference,
-            })),
           })
-        }
-
-        await tx.outboxEvent.create({
-          data: {
-            eventType: BILLING_EVENT_TYPES.NOTIFY_REFUND_UPDATED,
-            aggregateType: "refund_request",
-            aggregateId: refundReq.id,
-            payload: {
-              refundId: refundReq.id,
-              refundReference: refundReq.reference,
-              invoiceNumber: inv?.invoiceNumber ?? refundReq.reference,
+        } else if (input.targetStatus === "failed") {
+          await tx.refundTransaction.update({
+            where: { id: refundTx.id },
+            data: {
               status: "failed",
-              failureMessage: input.failureMessage ?? "Provider refund execution failed.",
-              customerEmail: recipient.email,
-              companyName: recipient.billingName,
+              providerRefundId: input.providerRefundId ?? refundTx.provider_refund_id,
+              failureCode: input.failureCode ?? "refund_failed",
+              failureMessage: input.failureMessage ?? "Provider rejected refund.",
             },
-          },
-        })
+          })
 
-        await tx.auditEvent.create({
-          data: {
-            companyId: refundReq.company_id,
-            actorId: input.actorId,
-            action: "billing.refund_failed",
-            resourceType: "refund_request",
-            resourceId: refundReq.id,
-            requestId: input.requestId,
-            metadata: {
-              refundTransactionId: refundTx.id,
-              failureCode: input.failureCode,
-              failureMessage: input.failureMessage,
+          await tx.refundRequest.update({
+            where: { id: refundReq.id },
+            data: {
+              status: "failed",
+              decidedAt: input.occurredAt,
             },
-          },
-        })
-      }
+          })
 
-      const refreshed = await tx.refundRequest.findUniqueOrThrow({
-        where: { id: refundReq.id },
-        include: refundRequestInclude,
+          const [inv, recipient] = await Promise.all([
+            tx.invoice.findUnique({
+              where: { id: refundTx.invoice_id },
+              select: { invoiceNumber: true },
+            }),
+            resolveCompanyBillingRecipient(tx, refundReq.company_id),
+          ])
+
+          if (recipient.userIds.length > 0) {
+            await tx.notification.createMany({
+              data: recipient.userIds.map((userId) => ({
+                userId,
+                companyId: refundReq.company_id,
+                title: `Refund ${refundReq.reference} failed`,
+                body: input.failureMessage ?? "The payment provider could not execute this refund.",
+                resourceType: "refund_request",
+                resourceId: refundReq.id,
+                reference: refundReq.reference,
+              })),
+            })
+          }
+
+          await tx.outboxEvent.create({
+            data: {
+              eventType: BILLING_EVENT_TYPES.NOTIFY_REFUND_UPDATED,
+              aggregateType: "refund_request",
+              aggregateId: refundReq.id,
+              payload: {
+                refundId: refundReq.id,
+                refundReference: refundReq.reference,
+                invoiceNumber: inv?.invoiceNumber ?? refundReq.reference,
+                status: "failed",
+                failureMessage: input.failureMessage ?? "Provider refund execution failed.",
+                customerEmail: recipient.email,
+                companyName: recipient.billingName,
+              },
+            },
+          })
+
+          await tx.auditEvent.create({
+            data: {
+              companyId: refundReq.company_id,
+              actorId: input.actorId,
+              action: "billing.refund_failed",
+              resourceType: "refund_request",
+              resourceId: refundReq.id,
+              requestId: input.requestId,
+              metadata: {
+                refundTransactionId: refundTx.id,
+                failureCode: input.failureCode,
+                failureMessage: input.failureMessage,
+              },
+            },
+          })
+        }
+
+        const refreshed = await tx.refundRequest.findUniqueOrThrow({
+          where: { id: refundReq.id },
+          include: refundRequestInclude,
+        })
+        return { refund: mapRefundRequest(refreshed), duplicateWebhook: false }
       })
-      return { refund: mapRefundRequest(refreshed), duplicateWebhook: false }
-    })
+    } catch (error) {
+      await persistFailedWebhookOutsideTx(
+        error instanceof Error ? error.message : "Refund webhook transaction failed.",
+      )
+      throw error
+    }
   }
 }
