@@ -19,10 +19,12 @@ import {
   processQuoteNotificationOutboxEvent,
 } from "../modules/communications/application/use-cases"
 import { COMMUNICATIONS_EVENT_TYPES } from "../modules/communications/domain/email"
+import { rescanQuarantinedDocuments } from "../modules/documents/application/use-cases"
 import { FULFILMENT_EVENT_TYPES } from "../modules/fulfilment/domain/fulfilment"
 import { detectOverdueCarrierConfirmationsPg } from "../modules/fulfilment/infrastructure/pg-overdue-sweep"
 import { QUOTES_EVENT_TYPES } from "../modules/quotes/domain/quote"
 import { createCommunicationsDeps } from "./communications"
+import { createDocumentsDeps } from "./documents"
 import { createPaymentGatewayForProvider } from "./payment-gateways"
 import { createDefaultObjectStore } from "./storage"
 
@@ -30,6 +32,11 @@ export interface WorkerRuntime {
   start(): Promise<void>
   dispatchPending(): Promise<number>
   reconcilePayments(): Promise<{ checked: number; updated: number }>
+  rescanQuarantinedDocuments(): Promise<{
+    scanned: number
+    resolved: number
+    infected: number
+  }>
   sweepOverdueConfirmations(options?: {
     readonly olderThanMinutes?: number
     readonly now?: Date
@@ -132,6 +139,9 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies = {}): Worke
         new PrismaBillingRepository(),
         createPaymentGatewayForProvider,
       )
+    },
+    rescanQuarantinedDocuments() {
+      return rescanQuarantinedDocuments(createDocumentsDeps())
     },
     async sweepOverdueConfirmations(
       options: { readonly olderThanMinutes?: number; readonly now?: Date } = {},
