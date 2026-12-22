@@ -3,7 +3,7 @@ import { NextResponse } from "next/server"
 import { DOCUMENT_CATEGORIES, DOCUMENT_REVIEW_STATUSES } from "@/contracts/documents"
 import { resolveServerActor } from "@/server/auth/session"
 import { createDocumentsRepo } from "@/server/composition/documents"
-import { withApiHandler } from "@/server/http/api"
+import { assertValidUuid, withApiHandler } from "@/server/http/api"
 import { listDocumentsForActor } from "@/server/modules/documents/application/use-cases"
 import type {
   DocumentCategory,
@@ -17,6 +17,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     const { searchParams } = new URL(request.url)
 
     const shipmentId = searchParams.get("shipmentId")?.trim() || undefined
+    if (shipmentId) {
+      assertValidUuid(shipmentId, "shipmentId")
+    }
     const reviewStatusParam = searchParams.get("reviewStatus")?.trim() || undefined
     if (
       reviewStatusParam &&

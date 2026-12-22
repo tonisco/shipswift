@@ -11,33 +11,37 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ documentId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "documents.download" }, async (requestId) => {
-    const { documentId } = await context.params
-    assertValidUuid(documentId, "documentId")
-    const actor = await resolveServerActor(request.headers)
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "documents.download" },
+    async (requestId) => {
+      const { documentId } = await context.params
+      assertValidUuid(documentId, "documentId")
+      const actor = await resolveServerActor(request.headers)
 
-    let versionNumber: number | undefined
-    const text = await request.text()
-    if (text.trim().length > 0) {
-      let json: unknown
-      try {
-        json = JSON.parse(text)
-      } catch {
-        throw new ValidationError("Request body must be valid JSON.")
+      let versionNumber: number | undefined
+      const text = await request.text()
+      if (text.trim().length > 0) {
+        let json: unknown
+        try {
+          json = JSON.parse(text)
+        } catch {
+          throw new ValidationError("Request body must be valid JSON.")
+        }
+        const parsed = downloadDocumentSchema.safeParse(json)
+        if (!parsed.success) {
+          throw new ValidationError("Invalid download parameters.")
+        }
+        versionNumber = parsed.data.versionNumber
       }
-      const parsed = downloadDocumentSchema.safeParse(json)
-      if (!parsed.success) {
-        throw new ValidationError("Invalid download parameters.")
-      }
-      versionNumber = parsed.data.versionNumber
-    }
 
-    const result = await issueDocumentDownloadForActor(createDocumentsDeps(), actor, {
-      documentId,
-      versionNumber,
-      requestId,
-    })
+      const result = await issueDocumentDownloadForActor(createDocumentsDeps(), actor, {
+        documentId,
+        versionNumber,
+        requestId,
+      })
 
-    return NextResponse.json({ data: result }, { status: 200 })
-  })
+      return NextResponse.json({ data: result }, { status: 200 })
+    },
+  )
 }

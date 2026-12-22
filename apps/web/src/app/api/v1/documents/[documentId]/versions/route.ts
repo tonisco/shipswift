@@ -12,7 +12,7 @@ export async function POST(
 ): Promise<NextResponse> {
   return withApiHandler(
     request,
-    { operation: "documents.initiate_version_upload" },
+    { mutation: true, operation: "documents.initiate_version_upload" },
     async (requestId) => {
       const { documentId } = await context.params
       assertValidUuid(documentId, "documentId")

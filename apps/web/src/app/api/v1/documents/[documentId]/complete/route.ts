@@ -10,19 +10,23 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ documentId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "documents.complete_upload" }, async (requestId) => {
-    const { documentId } = await context.params
-    assertValidUuid(documentId, "documentId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, completeDocumentUploadSchema)
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "documents.complete_upload" },
+    async (requestId) => {
+      const { documentId } = await context.params
+      assertValidUuid(documentId, "documentId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, completeDocumentUploadSchema)
 
-    const doc = await completeDocumentUploadForActor(createDocumentsDeps(), actor, {
-      documentId,
-      versionId: body.versionId,
-      checksumSha256: body.checksumSha256,
-      requestId,
-    })
+      const doc = await completeDocumentUploadForActor(createDocumentsDeps(), actor, {
+        documentId,
+        versionId: body.versionId,
+        checksumSha256: body.checksumSha256,
+        requestId,
+      })
 
-    return NextResponse.json({ data: doc }, { status: 200 })
-  })
+      return NextResponse.json({ data: doc }, { status: 200 })
+    },
+  )
 }
