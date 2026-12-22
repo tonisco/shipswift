@@ -1,9 +1,16 @@
+import { createHash } from "node:crypto"
+
 import { NextResponse } from "next/server"
 
 import { resolveServerActor } from "@/server/auth/session"
-import { createAdminRepo, getReportExportObjectStore } from "@/server/composition/admin"
+import {
+  createAdminRepo,
+  getReportExportObjectStore,
+  resolveObjectStore,
+} from "@/server/composition/admin"
 import { assertValidUuid, withApiHandler } from "@/server/http/api"
 import { assertReportExportDownloadableForStaff } from "@/server/modules/admin/application/use-cases"
+import { ConflictError } from "@/server/modules/identity/domain/errors"
 
 export async function GET(
   request: Request,
@@ -18,11 +25,28 @@ export async function GET(
       actor,
       exportId,
     )
-    const store = getReportExportObjectStore()
+    const store =
+      downloadable.storageProvider && downloadable.bucket
+        ? resolveObjectStore({
+            storageProvider: downloadable.storageProvider,
+            storageAccountId: downloadable.storageAccountId,
+            bucket: downloadable.bucket,
+          })
+        : getReportExportObjectStore()
+    const bucket = downloadable.bucket ?? store.bucket
     const bytes = await store.readObjectBytes({
-      bucket: store.bucket,
+      bucket,
       objectKey: downloadable.storageKey,
     })
+    if (downloadable.sha256) {
+      const actualSha256 = createHash("sha256").update(bytes).digest("hex")
+      if (actualSha256 !== downloadable.sha256.trim().toLowerCase()) {
+        throw new ConflictError(
+          "Report export file failed SHA-256 integrity verification.",
+          "export_integrity_mismatch",
+        )
+      }
+    }
     const safeFileName = (
       downloadable.view.fileName ?? `${downloadable.view.reference.toLowerCase()}.csv`
     ).replace(/[^a-zA-Z0-9._-]+/g, "-")

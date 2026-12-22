@@ -76,6 +76,9 @@ export async function processReportExportOutboxEventPg(
       where: { ...where, status: "processing" },
       data: {
         status: "completed",
+        storageProvider: objectStore.storageProvider,
+        storageAccountId: objectStore.storageAccountId,
+        bucket: objectStore.bucket,
         storageKey,
         fileName,
         contentType: "text/csv",
