@@ -6,7 +6,7 @@ import { useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { webApiFetch } from "@/lib/client-api"
+import { webApiFetch, webApiFetchPaged } from "@/lib/client-api"
 
 function formatMinor(minor: number, currency: string): string {
   return `${currency} ${(minor / 100).toFixed(2)}`
@@ -116,19 +116,47 @@ export function AdminReportsView({
   operationsReport,
   financeReport,
   initialExports,
+  initialNextCursor = null,
 }: {
   readonly staffRole: "operations" | "finance"
   readonly operationsReport: OperationsReportProp | null
   readonly financeReport: FinanceReportProp | null
   readonly initialExports: readonly ReportExportProp[]
+  readonly initialNextCursor?: string | null
 }) {
   const router = useRouter()
+  const [prevInitialExports, setPrevInitialExports] = useState(initialExports)
   const [exportsList, setExportsList] = useState(initialExports)
+  const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  if (prevInitialExports !== initialExports) {
+    setPrevInitialExports(initialExports)
+    setExportsList(initialExports)
+    setNextCursor(initialNextCursor)
+  }
+
   const reportType = staffRole === "operations" ? "operations" : "finance"
+
+  async function handleLoadMoreExports() {
+    if (!nextCursor) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const page = await webApiFetchPaged<readonly ReportExportProp[]>(
+        `/reports/exports?reportType=${reportType}&cursor=${encodeURIComponent(nextCursor)}&limit=25`,
+      )
+      setExportsList((prev) => [...prev, ...page.data])
+      setNextCursor(page.page.nextCursor)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load more exports.")
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   async function handleGenerateExport() {
     setBusy(true)
@@ -514,6 +542,19 @@ export function AdminReportsView({
               </div>
             ) : null}
           </div>
+          {nextCursor ? (
+            <div className="border-t border-border px-6 py-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore}
+                onClick={handleLoadMoreExports}
+                className="h-10 px-4 text-xs font-semibold text-navy"
+              >
+                {loadingMore ? "Loading..." : "Load more"}
+              </Button>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
     </div>

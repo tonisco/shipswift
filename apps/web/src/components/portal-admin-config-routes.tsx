@@ -8,7 +8,7 @@ import {
   listIntegrationsForAdmin,
   listNotificationTemplatesForAdmin,
   listRateRulesForAdmin,
-  listReportExportsForStaff,
+  listReportExportsPageForStaff,
   listServiceAreasForAdmin,
 } from "@/server/modules/admin/application/use-cases"
 import { listCarriersPageForActor } from "@/server/modules/fulfilment/application/use-cases"
@@ -253,10 +253,10 @@ export function PortalAdminReportsPage() {
 
         const repo = createAdminRepo()
         if (actor.staffRole === "operations") {
-          const [report, exportsList] = await runAdminPortalRead(() =>
+          const [report, exportsPage] = await runAdminPortalRead(() =>
             Promise.all([
               getOperationsReportForStaff(repo, actor, {}),
-              listReportExportsForStaff(repo, actor, "operations"),
+              listReportExportsPageForStaff(repo, actor, { reportType: "operations", limit: 25 }),
             ]),
           )
           return (
@@ -272,7 +272,7 @@ export function PortalAdminReportsPage() {
                 })),
               }}
               financeReport={null}
-              initialExports={exportsList.map((e) => ({
+              initialExports={exportsPage.items.map((e) => ({
                 id: e.id,
                 reference: e.reference,
                 reportType: e.reportType,
@@ -287,14 +287,15 @@ export function PortalAdminReportsPage() {
                 createdAt: e.createdAt.toISOString(),
                 downloadPath: e.downloadPath,
               }))}
+              initialNextCursor={exportsPage.nextCursor}
             />
           )
         }
 
-        const [report, exportsList] = await runAdminPortalRead(() =>
+        const [report, exportsPage] = await runAdminPortalRead(() =>
           Promise.all([
             getFinanceReportForStaff(repo, actor, {}),
-            listReportExportsForStaff(repo, actor, "finance"),
+            listReportExportsPageForStaff(repo, actor, { reportType: "finance", limit: 25 }),
           ]),
         )
         return (
@@ -307,7 +308,7 @@ export function PortalAdminReportsPage() {
               byCurrency: report.byCurrency,
               shipmentMarginRows: report.shipmentMarginRows,
             }}
-            initialExports={exportsList.map((e) => ({
+            initialExports={exportsPage.items.map((e) => ({
               id: e.id,
               reference: e.reference,
               reportType: e.reportType,
@@ -322,6 +323,7 @@ export function PortalAdminReportsPage() {
               createdAt: e.createdAt.toISOString(),
               downloadPath: e.downloadPath,
             }))}
+            initialNextCursor={exportsPage.nextCursor}
           />
         )
       }}
