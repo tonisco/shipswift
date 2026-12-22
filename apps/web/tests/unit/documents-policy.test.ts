@@ -16,9 +16,12 @@ import { afterEach, describe, expect, it } from "vitest"
 import { createDefaultObjectStore } from "@/server/composition/documents"
 import { resetServerEnvCache } from "@/server/config/env"
 import type { PrivateObjectStore } from "@/server/modules/documents/application/ports"
+import { rescanQuarantinedDocuments } from "@/server/modules/documents/application/use-cases"
 import {
+  assertActorCanWriteDocument,
   assertDocumentDownloadAllowed,
   assertDocumentReviewAllowed,
+  buildPrivateObjectKey,
   type DocumentInternal,
   inspectDocumentBytes,
   projectDocumentForActor,
@@ -560,4 +563,102 @@ runPrivateObjectStoreContract("S3PrivateObjectStore (SDK mock)", async () => {
       objects.clear()
     },
   }
+})
+
+describe("R4 documents hardening policies & quarantine rescan", () => {
+  it("generates unique non-colliding private object keys across concurrent authorizations", () => {
+    const k1 = buildPrivateObjectKey({
+      companyId: "comp-1",
+      documentId: "doc-1",
+      versionNumber: 1,
+      fileName: "packing.pdf",
+    })
+    const k2 = buildPrivateObjectKey({
+      companyId: "comp-1",
+      documentId: "doc-1",
+      versionNumber: 1,
+      fileName: "packing.pdf",
+    })
+    expect(k1).not.toBe(k2)
+    expect(k1).toMatch(/^private\/comp-1\/doc-1\/v1-[0-9a-f]+\/packing\.pdf$/)
+  })
+
+  it("enforces shipment party-role category restrictions on writes as well as reads", () => {
+    const recipientActor = makeActor({
+      activeCompanyId: "company-recipient",
+      memberships: [
+        {
+          membershipId: "mem-r",
+          companyId: "company-recipient",
+          companyName: "Recipient Co",
+          role: "customer_member",
+          status: "active",
+        },
+      ],
+    })
+
+    const commercialDoc = makeDoc({ category: "commercial_document" })
+    expect(() => assertActorCanWriteDocument(commercialDoc, recipientActor)).toThrow(
+      AuthorizationError,
+    )
+
+    const deliveryDoc = makeDoc({ category: "delivery_document" })
+    expect(() => assertActorCanWriteDocument(deliveryDoc, recipientActor)).not.toThrow()
+  })
+
+  it("rescans unavailable quarantined documents to clean when scanner recovers", async () => {
+    const cleanPdf = new Uint8Array(Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"))
+    const recorded: Array<{ scanStatus: string; versionId: string }> = []
+
+    const fakeRepo = {
+      listQuarantinedVersionsForRescan: async () => [
+        {
+          documentId: "doc-1",
+          versionId: "ver-1",
+          versionNumber: 1,
+          fileName: "bill.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: cleanPdf.byteLength,
+          checksumSha256: null,
+          storageProvider: "local",
+          storageAccountId: "local-fs-default",
+          bucket: "unit-bucket",
+          objectKey: "private/comp-1/doc-1/v1/bill.pdf",
+        },
+      ],
+      recordUploadScanResultAtomic: async (input: { scanStatus: string; versionId: string }) => {
+        recorded.push({ scanStatus: input.scanStatus, versionId: input.versionId })
+        return makeDoc()
+      },
+    }
+
+    const fakeStore: PrivateObjectStore = {
+      storageProvider: "local",
+      storageAccountId: "local-fs-default",
+      bucket: "unit-bucket",
+      authorizeUpload: async () => {
+        throw new Error("unused")
+      },
+      writeObjectBytes: async () => {},
+      inspectObject: async () => ({ exists: true, sizeBytes: cleanPdf.byteLength }),
+      readObjectBytes: async () => cleanPdf,
+      issueDownloadAccess: async () => {
+        throw new Error("unused")
+      },
+      removeObject: async () => {},
+    }
+
+    const summary = await rescanQuarantinedDocuments({
+      repo: fakeRepo as never,
+      defaultObjectStore: fakeStore,
+      resolveObjectStore: () => fakeStore,
+      scanner: {
+        provider: "http-scanner",
+        scanObject: async () => ({ status: "clean", summary: "Clean on retry" }),
+      },
+    })
+
+    expect(summary).toEqual({ scanned: 1, resolved: 1, infected: 0 })
+    expect(recorded).toEqual([{ scanStatus: "clean", versionId: "ver-1" }])
+  })
 })

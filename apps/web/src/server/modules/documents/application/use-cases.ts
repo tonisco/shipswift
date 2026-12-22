@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto"
 import {
   type ActorSessionContext,
   assertSessionAssured,
-  findActiveMembership,
   isStaffAssignedToCompany,
 } from "../../identity/domain/access"
 import {
@@ -13,14 +12,18 @@ import {
   ValidationError,
 } from "../../identity/domain/errors"
 import {
+  assertActorCanWriteDocument,
   assertDocumentDownloadAllowed,
   assertDocumentReviewAllowed,
   buildPrivateObjectKey,
+  canCompanyOrPartyRoleAccessCategory,
   type DocumentCategory,
   type DocumentReviewStatus,
+  type DocumentScanStatus,
   type DocumentView,
   generateDocumentReference,
   projectDocumentForActor,
+  type ShipmentPartyRole,
   validateDocumentUploadCandidate,
 } from "../domain/document"
 import type {
@@ -79,25 +82,49 @@ function assertUploadParentAccess(
   assured: ActorSessionContext,
   parent: {
     readonly companyId: string
+    readonly shipmentId: string | null
+    readonly invoiceId: string | null
+    readonly claimId: string | null
     readonly shipmentPartyCompanyIds: readonly string[]
+    readonly activeShipmentParties: readonly {
+      readonly companyId: string
+      readonly role: ShipmentPartyRole
+    }[]
   },
+  category: DocumentCategory,
 ): void {
-  if (assured.staffRole === "operations" || assured.staffRole === "finance") {
+  if (assured.staffRole === "operations") {
     if (!isStaffAssignedToCompany(assured, parent.companyId)) {
       throw new AuthorizationError("You are not assigned to this customer company.")
+    }
+    return
+  }
+  if (assured.staffRole === "finance") {
+    if (!isStaffAssignedToCompany(assured, parent.companyId)) {
+      throw new AuthorizationError("You are not assigned to this customer company.")
+    }
+    const financeAllowed =
+      category === "billing_document" ||
+      category === "commercial_document" ||
+      category === "claim_evidence" ||
+      parent.invoiceId !== null ||
+      parent.claimId !== null
+    if (!financeAllowed) {
+      throw new AuthorizationError("Finance staff cannot upload documents in this category.")
     }
     return
   }
   if (assured.staffRole !== "none") {
     throw new AuthorizationError("This staff role cannot upload documents.")
   }
-  if (findActiveMembership(assured, parent.companyId)) {
+  const allowed = canCompanyOrPartyRoleAccessCategory(assured, {
+    ownerCompanyId: parent.companyId,
+    shipmentId: parent.shipmentId,
+    category,
+    activeShipmentParties: parent.activeShipmentParties,
+  })
+  if (allowed) {
     return
-  }
-  for (const partyCompanyId of parent.shipmentPartyCompanyIds) {
-    if (findActiveMembership(assured, partyCompanyId)) {
-      return
-    }
   }
   throw new AuthorizationError("You do not have permission to attach documents to this parent.")
 }
@@ -159,7 +186,7 @@ export async function initiateDocumentUploadForActor(
     throw new NotFoundError("Parent shipping or billing record not found.")
   }
 
-  assertUploadParentAccess(assured, parent)
+  assertUploadParentAccess(assured, parent, input.category)
 
   const documentId = randomUUID()
   const versionId = randomUUID()
@@ -167,6 +194,7 @@ export async function initiateDocumentUploadForActor(
     companyId: parent.companyId,
     documentId,
     versionNumber: 1,
+    versionId,
     fileName: input.fileName,
   })
 
@@ -256,13 +284,14 @@ export async function initiateDocumentVersionUploadForActor(
     throw new NotFoundError("Document not found.")
   }
 
-  projectDocumentForActor(existing, assured)
+  assertActorCanWriteDocument(existing, assured)
   const nextVersionNumber = existing.currentVersionNumber + 1
   const versionId = randomUUID()
   const objectKey = buildPrivateObjectKey({
     companyId: existing.companyId,
     documentId: existing.id,
     versionNumber: nextVersionNumber,
+    versionId,
     fileName: input.fileName,
   })
 
@@ -309,7 +338,7 @@ export async function completeDocumentUploadForActor(
   if (!existing) {
     throw new NotFoundError("Document not found.")
   }
-  projectDocumentForActor(existing, assured)
+  assertActorCanWriteDocument(existing, assured)
 
   const version = input.versionId
     ? existing.versions.find((v) => v.id === input.versionId)
@@ -346,7 +375,7 @@ export async function completeDocumentUploadForActor(
     throw new ValidationError("Stored object size is outside permitted bounds.")
   }
 
-  let scanStatus: "clean" | "infected" | "unavailable" = "unavailable"
+  let scanStatus: DocumentScanStatus = "unavailable"
   let scanSummary = "Security scanner unavailable; document held in quarantine."
   let bytesChecksum: string | null = null
 
@@ -626,4 +655,63 @@ export async function getDocumentDashboardSummaryForActor(
     isStaff,
     staffRole: assured.staffRole,
   })
+}
+
+export async function rescanQuarantinedDocuments(
+  deps: DocumentsServiceDeps,
+  options: { readonly limit?: number; readonly requestId?: string } = {},
+): Promise<{ readonly scanned: number; readonly resolved: number; readonly infected: number }> {
+  const limit = Math.min(Math.max(options.limit ?? 20, 1), 100)
+  const candidates = await deps.repo.listQuarantinedVersionsForRescan(limit)
+  let resolved = 0
+  let infected = 0
+
+  for (const version of candidates) {
+    try {
+      const store = deps.resolveObjectStore({
+        storageProvider: version.storageProvider,
+        storageAccountId: version.storageAccountId,
+        bucket: version.bucket,
+      })
+      const bytes = await store.readObjectBytes({
+        bucket: version.bucket,
+        objectKey: version.objectKey,
+      })
+      const actualSha256 = createHash("sha256").update(bytes).digest("hex")
+      let nextStatus: DocumentScanStatus
+      let summary: string
+      if (version.checksumSha256 && version.checksumSha256.trim().toLowerCase() !== actualSha256) {
+        nextStatus = "infected"
+        summary = "Stored object checksum mismatch detected during quarantine rescan."
+      } else {
+        const result = await deps.scanner.scanObject({
+          bytes,
+          fileName: version.fileName,
+          mimeType: version.mimeType,
+          sizeBytes: bytes.byteLength,
+        })
+        nextStatus = result.status
+        summary = result.summary
+      }
+
+      if (nextStatus === "clean" || nextStatus === "infected") {
+        await deps.repo.recordUploadScanResultAtomic({
+          documentId: version.documentId,
+          versionId: version.versionId,
+          actualSizeBytes: bytes.byteLength,
+          checksumSha256: actualSha256,
+          scanStatus: nextStatus,
+          scanSummary: summary,
+          actorId: "system-scanner",
+          requestId: options.requestId ?? `rescan-${randomUUID()}`,
+        })
+        if (nextStatus === "clean") resolved += 1
+        if (nextStatus === "infected") infected += 1
+      }
+    } catch {
+      // Leave in quarantine for the next worker sweep.
+    }
+  }
+
+  return { scanned: candidates.length, resolved, infected }
 }

@@ -4,6 +4,7 @@ import type {
   DocumentReviewStatus,
   DocumentScanStatus,
   DocumentVersionInternal,
+  ShipmentPartyRole,
 } from "../domain/document"
 
 export interface PrivateUploadAuthorization {
@@ -73,7 +74,7 @@ export interface FileScanner {
     readonly mimeType: string
     readonly sizeBytes: number
   }): Promise<{
-    readonly status: "clean" | "infected" | "unavailable"
+    readonly status: "pending" | "clean" | "infected" | "unavailable"
     readonly summary: string
   }>
 }
@@ -99,6 +100,10 @@ export interface DocumentsRepository {
     readonly claimId: string | null
     readonly ticketId: string | null
     readonly shipmentPartyCompanyIds: readonly string[]
+    readonly activeShipmentParties: readonly {
+      readonly companyId: string
+      readonly role: ShipmentPartyRole
+    }[]
   } | null>
 
   createDocumentWithInitialVersionAtomic(input: {
@@ -186,4 +191,20 @@ export interface DocumentsRepository {
     readonly isStaff: boolean
     readonly staffRole: "none" | "operations" | "finance" | "config_admin"
   }): Promise<{ readonly documentsAwaitingReview: number; readonly documentsQuarantined: number }>
+
+  listQuarantinedVersionsForRescan(limit: number): Promise<
+    readonly {
+      readonly documentId: string
+      readonly versionId: string
+      readonly versionNumber: number
+      readonly fileName: string
+      readonly mimeType: string
+      readonly sizeBytes: number
+      readonly checksumSha256: string | null
+      readonly storageProvider: string
+      readonly storageAccountId: string
+      readonly bucket: string
+      readonly objectKey: string
+    }[]
+  >
 }

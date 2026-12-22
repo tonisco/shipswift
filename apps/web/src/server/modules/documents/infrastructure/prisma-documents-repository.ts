@@ -1,6 +1,5 @@
-import type { Prisma } from "@/generated/prisma/client"
-import { getPrismaClient } from "@/server/infrastructure/prisma"
-
+import type { Prisma } from "../../../../generated/prisma/client"
+import { getPrismaClient } from "../../../infrastructure/prisma"
 import { ConflictError, NotFoundError } from "../../identity/domain/errors"
 import type { DocumentListCursor, DocumentsRepository } from "../application/ports"
 import {
@@ -10,6 +9,7 @@ import {
   type DocumentReviewStatus,
   type DocumentScanStatus,
   type DocumentVersionInternal,
+  type ShipmentPartyRole,
 } from "../domain/document"
 
 const documentInclude = {
@@ -94,6 +94,7 @@ async function lockAndCheckIdempotency<T>(
   requestHash: string,
   now: Date,
 ): Promise<T | null> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${scopeKey}))`
   const existing = await tx.idempotencyKey.findUnique({ where: { scopeKey } })
   if (!existing) return null
   if (existing.expiresAt.getTime() <= now.getTime()) {
@@ -146,6 +147,10 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
     readonly claimId: string | null
     readonly ticketId: string | null
     readonly shipmentPartyCompanyIds: readonly string[]
+    readonly activeShipmentParties: readonly {
+      readonly companyId: string
+      readonly role: ShipmentPartyRole
+    }[]
   } | null> {
     const prisma = getPrismaClient()
     let companyId = input.companyId ?? null
@@ -154,23 +159,32 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
     const invoiceId = input.invoiceId ?? null
     const claimId = input.claimId ?? null
     const ticketId = input.ticketId ?? null
-    let shipmentPartyCompanyIds: string[] = []
+    let shipmentCompanyId: string | null = null
+    let shipmentBookingId: string | null = null
+    let activeShipmentParties: { companyId: string; role: ShipmentPartyRole }[] = []
 
     if (shipmentId) {
       const shipment = await prisma.shipment.findUnique({
         where: { id: shipmentId },
         select: {
           companyId: true,
-          parties: { where: { active: true }, select: { companyId: true } },
+          bookingId: true,
+          parties: { where: { active: true }, select: { companyId: true, role: true } },
         },
       })
       if (!shipment) return null
+      if (bookingId && shipment.bookingId !== bookingId) return null
       if (companyId && companyId !== shipment.companyId) {
         const isParty = shipment.parties.some((p) => p.companyId === companyId)
         if (!isParty) return null
       }
+      shipmentCompanyId = shipment.companyId
+      shipmentBookingId = shipment.bookingId
       companyId = shipment.companyId
-      shipmentPartyCompanyIds = shipment.parties.map((p) => p.companyId)
+      activeShipmentParties = shipment.parties.map((p) => ({
+        companyId: p.companyId,
+        role: p.role,
+      }))
     }
 
     if (bookingId) {
@@ -179,6 +193,7 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
         select: { companyId: true },
       })
       if (!booking) return null
+      if (shipmentBookingId && shipmentBookingId !== bookingId) return null
       if (companyId && companyId !== booking.companyId) return null
       companyId = booking.companyId
     }
@@ -186,13 +201,38 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
     if (invoiceId) {
       const invoice = await prisma.invoice.findUnique({
         where: { id: invoiceId },
-        select: { companyId: true, shipmentId: true },
+        select: { companyId: true, shipmentId: true, bookingId: true },
       })
       if (!invoice) return null
-      if (companyId && companyId !== invoice.companyId) return null
+      if (shipmentId && invoice.shipmentId && invoice.shipmentId !== shipmentId) return null
+      if (bookingId && invoice.bookingId && invoice.bookingId !== bookingId) return null
+      const payerPartyOnShipment = activeShipmentParties.some(
+        (p) => p.role === "payer" && p.companyId === invoice.companyId,
+      )
+      if (companyId && companyId !== invoice.companyId && !payerPartyOnShipment) {
+        if (!shipmentId || !input.companyId) {
+          // If companyId came from shipment owner and invoice belongs to designated payer party,
+          // check whether invoice.companyId is an active payer party on invoice.shipmentId.
+        }
+        return null
+      }
       companyId = invoice.companyId
       if (!shipmentId && invoice.shipmentId) {
         shipmentId = invoice.shipmentId
+        const linkedShipment = await prisma.shipment.findUnique({
+          where: { id: invoice.shipmentId },
+          select: {
+            companyId: true,
+            parties: { where: { active: true }, select: { companyId: true, role: true } },
+          },
+        })
+        if (linkedShipment) {
+          shipmentCompanyId = linkedShipment.companyId
+          activeShipmentParties = linkedShipment.parties.map((p) => ({
+            companyId: p.companyId,
+            role: p.role,
+          }))
+        }
       }
     }
 
@@ -202,9 +242,27 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
         select: { companyId: true, shipmentId: true },
       })
       if (!claim) return null
-      if (companyId && companyId !== claim.companyId) return null
+      if (shipmentId && claim.shipmentId !== shipmentId) return null
+      if (companyId && companyId !== claim.companyId) {
+        const isParty = activeShipmentParties.some((p) => p.companyId === claim.companyId)
+        if (!isParty && shipmentCompanyId !== claim.companyId) return null
+      }
       companyId = claim.companyId
-      if (!shipmentId) shipmentId = claim.shipmentId
+      if (!shipmentId) {
+        shipmentId = claim.shipmentId
+        const linkedShipment = await prisma.shipment.findUnique({
+          where: { id: claim.shipmentId },
+          select: {
+            parties: { where: { active: true }, select: { companyId: true, role: true } },
+          },
+        })
+        if (linkedShipment) {
+          activeShipmentParties = linkedShipment.parties.map((p) => ({
+            companyId: p.companyId,
+            role: p.role,
+          }))
+        }
+      }
     }
 
     if (ticketId) {
@@ -213,9 +271,24 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
         select: { companyId: true, shipmentId: true },
       })
       if (!ticket) return null
+      if (shipmentId && ticket.shipmentId && ticket.shipmentId !== shipmentId) return null
       if (companyId && companyId !== ticket.companyId) return null
       companyId = ticket.companyId
-      if (!shipmentId && ticket.shipmentId) shipmentId = ticket.shipmentId
+      if (!shipmentId && ticket.shipmentId) {
+        shipmentId = ticket.shipmentId
+        const linkedShipment = await prisma.shipment.findUnique({
+          where: { id: ticket.shipmentId },
+          select: {
+            parties: { where: { active: true }, select: { companyId: true, role: true } },
+          },
+        })
+        if (linkedShipment) {
+          activeShipmentParties = linkedShipment.parties.map((p) => ({
+            companyId: p.companyId,
+            role: p.role,
+          }))
+        }
+      }
     }
 
     if (!companyId) return null
@@ -232,7 +305,8 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
       invoiceId,
       claimId,
       ticketId,
-      shipmentPartyCompanyIds,
+      shipmentPartyCompanyIds: activeShipmentParties.map((p) => p.companyId),
+      activeShipmentParties,
     }
   }
 
@@ -438,8 +512,8 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
     }
 
     const companyIds = [...input.companyIds]
-    const where: Prisma.DocumentWhereInput = {
-      ...(input.isStaff
+    const filters: Prisma.DocumentWhereInput[] = [
+      input.isStaff
         ? { companyId: { in: companyIds } }
         : {
             OR: [
@@ -455,27 +529,30 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
                 },
               },
             ],
-          }),
-      ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}),
-      ...(input.reviewStatus ? { reviewStatus: input.reviewStatus } : {}),
-      ...(input.category ? { category: input.category } : {}),
-      ...(input.search
-        ? {
-            OR: [
-              { reference: { contains: input.search, mode: "insensitive" } },
-              { title: { contains: input.search, mode: "insensitive" } },
-            ],
-          }
-        : {}),
-      ...(input.cursor
-        ? {
-            OR: [
-              { createdAt: { lt: input.cursor.createdAt } },
-              { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
-            ],
-          }
-        : {}),
+          },
+    ]
+
+    if (input.shipmentId) filters.push({ shipmentId: input.shipmentId })
+    if (input.reviewStatus) filters.push({ reviewStatus: input.reviewStatus })
+    if (input.category) filters.push({ category: input.category })
+    if (input.search) {
+      filters.push({
+        OR: [
+          { reference: { contains: input.search, mode: "insensitive" } },
+          { title: { contains: input.search, mode: "insensitive" } },
+        ],
+      })
     }
+    if (input.cursor) {
+      filters.push({
+        OR: [
+          { createdAt: { lt: input.cursor.createdAt } },
+          { createdAt: input.cursor.createdAt, id: { lt: input.cursor.id } },
+        ],
+      })
+    }
+
+    const where: Prisma.DocumentWhereInput = { AND: filters }
 
     const rows = await prisma.document.findMany({
       where,
@@ -543,7 +620,11 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
         },
       })
 
-      if (input.scanStatus === "infected" || input.scanStatus === "unavailable") {
+      if (
+        input.scanStatus === "infected" ||
+        input.scanStatus === "unavailable" ||
+        input.scanStatus === "pending"
+      ) {
         const dedupeKey = `document_quarantined:${doc.id}`
         await tx.exceptionItem.upsert({
           where: { activeDedupeKey: dedupeKey },
@@ -756,7 +837,10 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
     const rows = await prisma.$queryRaw<Array<{ awaiting_review: number; quarantined: number }>>`
       SELECT
         COUNT(*) FILTER (WHERE d.review_status = 'awaiting_review')::int AS awaiting_review,
-        COUNT(*) FILTER (WHERE dv.scan_status IN ('infected', 'unavailable'))::int AS quarantined
+        COUNT(*) FILTER (
+          WHERE dv.scan_status IN ('infected', 'unavailable')
+             OR (dv.upload_status = 'uploaded' AND dv.scan_status = 'pending')
+        )::int AS quarantined
       FROM documents d
       LEFT JOIN document_versions dv
         ON dv.document_id = d.id
@@ -799,5 +883,30 @@ export class PrismaDocumentsRepository implements DocumentsRepository {
       documentsAwaitingReview: rows[0]?.awaiting_review ?? 0,
       documentsQuarantined: rows[0]?.quarantined ?? 0,
     }
+  }
+
+  async listQuarantinedVersionsForRescan(limit: number) {
+    const prisma = getPrismaClient()
+    const rows = await prisma.documentVersion.findMany({
+      where: {
+        uploadStatus: "uploaded",
+        scanStatus: { in: ["unavailable", "pending"] },
+      },
+      orderBy: [{ scannedAt: "asc" }, { createdAt: "asc" }],
+      take: limit,
+    })
+    return rows.map((row) => ({
+      documentId: row.documentId,
+      versionId: row.id,
+      versionNumber: row.versionNumber,
+      fileName: row.fileName,
+      mimeType: row.mimeType,
+      sizeBytes: row.sizeBytes,
+      checksumSha256: row.checksumSha256,
+      storageProvider: row.storageProvider,
+      storageAccountId: row.storageAccountId,
+      bucket: row.bucket,
+      objectKey: row.objectKey,
+    }))
   }
 }

@@ -118,10 +118,14 @@ export function buildPrivateObjectKey(input: {
   readonly companyId: string
   readonly documentId: string
   readonly versionNumber: number
+  readonly versionId?: string
   readonly fileName: string
 }): string {
   const safeName = sanitizeFileName(input.fileName)
-  return `private/${input.companyId}/${input.documentId}/v${input.versionNumber}/${safeName}`
+  const suffix = input.versionId
+    ? `-${input.versionId.slice(0, 8)}`
+    : `-${randomBytes(4).toString("hex")}`
+  return `private/${input.companyId}/${input.documentId}/v${input.versionNumber}${suffix}/${safeName}`
 }
 
 export function validateDocumentUploadCandidate(input: {
@@ -291,7 +295,7 @@ export function assertDocumentReviewAllowed(
   }
 }
 
-const ROLE_ALLOWED_CATEGORIES: Record<ShipmentPartyRole, ReadonlySet<DocumentCategory>> = {
+export const ROLE_ALLOWED_CATEGORIES: Record<ShipmentPartyRole, ReadonlySet<DocumentCategory>> = {
   sender: new Set([
     "cargo_document",
     "commercial_document",
@@ -300,6 +304,52 @@ const ROLE_ALLOWED_CATEGORIES: Record<ShipmentPartyRole, ReadonlySet<DocumentCat
   ]),
   recipient: new Set(["delivery_document", "transport_document", "claim_evidence"]),
   payer: new Set(["commercial_document", "billing_document"]),
+}
+
+function getActorShipmentPartyRoles(
+  assured: ActorSessionContext,
+  parties: readonly { readonly companyId: string; readonly role: ShipmentPartyRole }[],
+): readonly ShipmentPartyRole[] {
+  return parties
+    .filter((party) => findActiveMembership(assured, party.companyId) !== null)
+    .map((party) => party.role)
+}
+
+export function canCompanyOrPartyRoleAccessCategory(
+  assured: ActorSessionContext,
+  input: {
+    readonly ownerCompanyId: string
+    readonly shipmentId: string | null
+    readonly category: DocumentCategory
+    readonly activeShipmentParties: readonly {
+      readonly companyId: string
+      readonly role: ShipmentPartyRole
+    }[]
+  },
+): boolean {
+  const ownsCompany = findActiveMembership(assured, input.ownerCompanyId) !== null
+  if (input.shipmentId === null || input.activeShipmentParties.length === 0) {
+    return ownsCompany
+  }
+
+  const actorPartyRoles = getActorShipmentPartyRoles(assured, input.activeShipmentParties)
+  if (actorPartyRoles.length > 0) {
+    return actorPartyRoles.some((role) => ROLE_ALLOWED_CATEGORIES[role].has(input.category))
+  }
+
+  if (!ownsCompany) {
+    return false
+  }
+
+  // If the owning company has no explicit shipment party row, hide payer-only billing docs when
+  // a different active company is explicitly designated as payer on the shipment.
+  const hasExternalPayer = input.activeShipmentParties.some(
+    (party) => party.role === "payer" && party.companyId !== input.ownerCompanyId,
+  )
+  if (hasExternalPayer && input.category === "billing_document") {
+    return false
+  }
+  return true
 }
 
 export function canActorReadDocument(
@@ -329,22 +379,61 @@ export function canActorReadDocument(
     return false
   }
 
-  const ownsCompany = findActiveMembership(assured, doc.companyId) !== null
-  if (ownsCompany) {
-    return true
-  }
+  return canCompanyOrPartyRoleAccessCategory(assured, {
+    ownerCompanyId: doc.companyId,
+    shipmentId: doc.shipmentId,
+    category: doc.category,
+    activeShipmentParties: doc.activeShipmentParties,
+  })
+}
 
-  if (doc.shipmentId !== null) {
-    for (const party of doc.activeShipmentParties) {
-      if (findActiveMembership(assured, party.companyId) !== null) {
-        if (ROLE_ALLOWED_CATEGORIES[party.role].has(doc.category)) {
-          return true
-        }
-      }
+export function assertActorCanWriteDocument(
+  doc: DocumentInternal,
+  actor: ActorSessionContext | null,
+): ActorSessionContext {
+  const assured = assertSessionAssured(actor)
+
+  if (assured.staffRole === "operations") {
+    if (!isStaffAssignedToCompany(assured, doc.companyId)) {
+      throw new AuthorizationError("You are not assigned to this customer company.")
     }
+    return assured
   }
 
-  return false
+  if (assured.staffRole === "finance") {
+    if (!isStaffAssignedToCompany(assured, doc.companyId)) {
+      throw new AuthorizationError("You are not assigned to this customer company.")
+    }
+    const financeAllowed =
+      doc.category === "billing_document" ||
+      doc.category === "commercial_document" ||
+      doc.category === "claim_evidence" ||
+      doc.invoiceId !== null ||
+      doc.claimId !== null
+    if (!financeAllowed) {
+      throw new AuthorizationError(
+        "Finance staff cannot upload versions for this document category.",
+      )
+    }
+    return assured
+  }
+
+  if (assured.staffRole !== "none") {
+    throw new AuthorizationError("This staff role cannot modify documents.")
+  }
+
+  const canAccess = canCompanyOrPartyRoleAccessCategory(assured, {
+    ownerCompanyId: doc.companyId,
+    shipmentId: doc.shipmentId,
+    category: doc.category,
+    activeShipmentParties: doc.activeShipmentParties,
+  })
+  const ownsCompany = findActiveMembership(assured, doc.companyId) !== null
+  if (!canAccess || (!ownsCompany && doc.createdById !== assured.userId)) {
+    throw new AuthorizationError("You do not have permission to upload versions for this document.")
+  }
+
+  return assured
 }
 
 export function projectDocumentForActor(
