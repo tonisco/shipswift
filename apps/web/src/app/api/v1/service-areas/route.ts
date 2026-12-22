@@ -6,7 +6,7 @@ import { createAdminRepo } from "@/server/composition/admin"
 import { parseJsonBody, withApiHandler } from "@/server/http/api"
 import {
   createServiceAreaForAdmin,
-  listServiceAreasForAdmin,
+  listServiceAreasPageForAdmin,
 } from "@/server/modules/admin/application/use-cases"
 import type { ServiceAreaStatus } from "@/server/modules/admin/domain/admin"
 import { ValidationError } from "@/server/modules/identity/domain/errors"
@@ -20,11 +20,19 @@ export async function GET(request: Request): Promise<NextResponse> {
       throw new ValidationError("Invalid service area status filter.")
     }
     const service = params.get("service")?.trim() || undefined
-    const areas = await listServiceAreasForAdmin(createAdminRepo(), actor, {
+    const rawLimit = params.get("limit")
+    const parsedLimit = rawLimit ? Number(rawLimit) : undefined
+    const cursor = params.get("cursor")?.trim() || undefined
+    const page = await listServiceAreasPageForAdmin(createAdminRepo(), actor, {
       service,
       status: statusParam as ServiceAreaStatus | undefined,
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      cursor,
     })
-    return NextResponse.json({ data: areas }, { status: 200 })
+    return NextResponse.json(
+      { data: page.items, page: { nextCursor: page.nextCursor } },
+      { status: 200 },
+    )
   })
 }
 

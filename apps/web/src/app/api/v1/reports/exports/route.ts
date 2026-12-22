@@ -6,7 +6,7 @@ import { createAdminRepo } from "@/server/composition/admin"
 import { parseJsonBody, withApiHandler } from "@/server/http/api"
 import {
   createReportExportForStaff,
-  listReportExportsForStaff,
+  listReportExportsPageForStaff,
 } from "@/server/modules/admin/application/use-cases"
 import type { ReportType } from "@/server/modules/admin/domain/admin"
 import { ValidationError } from "@/server/modules/identity/domain/errors"
@@ -19,12 +19,18 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (reportTypeParam && !(REPORT_TYPES as readonly string[]).includes(reportTypeParam)) {
       throw new ValidationError("Invalid reportType filter.")
     }
-    const exportsList = await listReportExportsForStaff(
-      createAdminRepo(),
-      actor,
-      reportTypeParam as ReportType | undefined,
+    const rawLimit = params.get("limit")
+    const parsedLimit = rawLimit ? Number(rawLimit) : undefined
+    const cursor = params.get("cursor")?.trim() || undefined
+    const page = await listReportExportsPageForStaff(createAdminRepo(), actor, {
+      reportType: reportTypeParam as ReportType | undefined,
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      cursor,
+    })
+    return NextResponse.json(
+      { data: page.items, page: { nextCursor: page.nextCursor } },
+      { status: 200 },
     )
-    return NextResponse.json({ data: exportsList }, { status: 200 })
   })
 }
 
