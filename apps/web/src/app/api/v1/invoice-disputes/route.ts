@@ -30,20 +30,24 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "invoice_disputes.create" }, async (requestId) => {
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createInvoiceDisputeSchema)
-    const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "invoice_disputes.create" },
+    async (requestId) => {
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createInvoiceDisputeSchema)
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
 
-    const result = await createInvoiceDisputeForActor(createBillingRepo(), actor, {
-      ...body,
-      idempotencyKey,
-      requestId,
-    })
+      const result = await createInvoiceDisputeForActor(createBillingRepo(), actor, {
+        ...body,
+        idempotencyKey,
+        requestId,
+      })
 
-    return NextResponse.json(
-      { data: result.dispute },
-      { status: result.idempotentReplay ? 200 : 201 },
-    )
-  })
+      return NextResponse.json(
+        { data: result.dispute },
+        { status: result.idempotentReplay ? 200 : 201 },
+      )
+    },
+  )
 }

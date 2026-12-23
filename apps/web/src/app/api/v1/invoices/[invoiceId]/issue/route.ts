@@ -9,11 +9,15 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ invoiceId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "invoices.issue" }, async (requestId) => {
-    const { invoiceId } = await context.params
-    assertValidUuid(invoiceId, "invoiceId")
-    const actor = await resolveServerActor(request.headers)
-    const invoice = await issueInvoiceForFinance(createBillingRepo(), actor, invoiceId, requestId)
-    return NextResponse.json({ data: invoice }, { status: 200 })
-  })
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "invoices.issue" },
+    async (requestId) => {
+      const { invoiceId } = await context.params
+      assertValidUuid(invoiceId, "invoiceId")
+      const actor = await resolveServerActor(request.headers)
+      const invoice = await issueInvoiceForFinance(createBillingRepo(), actor, invoiceId, requestId)
+      return NextResponse.json({ data: invoice }, { status: 200 })
+    },
+  )
 }

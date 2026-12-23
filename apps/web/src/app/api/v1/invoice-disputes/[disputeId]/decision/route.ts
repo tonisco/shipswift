@@ -10,17 +10,21 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ disputeId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "invoice_disputes.decide" }, async (requestId) => {
-    const { disputeId } = await context.params
-    assertValidUuid(disputeId, "disputeId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, decideInvoiceDisputeSchema)
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "invoice_disputes.decide" },
+    async (requestId) => {
+      const { disputeId } = await context.params
+      assertValidUuid(disputeId, "disputeId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, decideInvoiceDisputeSchema)
 
-    const updated = await decideInvoiceDisputeForFinance(createBillingRepo(), actor, disputeId, {
-      ...body,
-      requestId,
-    })
+      const updated = await decideInvoiceDisputeForFinance(createBillingRepo(), actor, disputeId, {
+        ...body,
+        requestId,
+      })
 
-    return NextResponse.json({ data: updated }, { status: 200 })
-  })
+      return NextResponse.json({ data: updated }, { status: 200 })
+    },
+  )
 }

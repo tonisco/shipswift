@@ -26,17 +26,21 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ invoiceId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "invoices.update" }, async (requestId) => {
-    const { invoiceId } = await context.params
-    assertValidUuid(invoiceId, "invoiceId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, updateInvoiceSchema)
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "invoices.update" },
+    async (requestId) => {
+      const { invoiceId } = await context.params
+      assertValidUuid(invoiceId, "invoiceId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, updateInvoiceSchema)
 
-    const updated = await updateInvoiceForActor(createBillingRepo(), actor, invoiceId, {
-      ...body,
-      requestId,
-    })
+      const updated = await updateInvoiceForActor(createBillingRepo(), actor, invoiceId, {
+        ...body,
+        requestId,
+      })
 
-    return NextResponse.json({ data: updated }, { status: 200 })
-  })
+      return NextResponse.json({ data: updated }, { status: 200 })
+    },
+  )
 }
