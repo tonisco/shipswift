@@ -26,14 +26,24 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ ticketId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "tickets.update" }, async (requestId) => {
-    const { ticketId } = await context.params
-    assertValidUuid(ticketId, "ticketId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, updateSupportTicketSchema)
-    const updated = await updateSupportTicketForStaff(createSupportRepo(), actor, ticketId, body, {
-      requestId,
-    })
-    return NextResponse.json({ data: updated }, { status: 200 })
-  })
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "tickets.update" },
+    async (requestId) => {
+      const { ticketId } = await context.params
+      assertValidUuid(ticketId, "ticketId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, updateSupportTicketSchema)
+      const updated = await updateSupportTicketForStaff(
+        createSupportRepo(),
+        actor,
+        ticketId,
+        body,
+        {
+          requestId,
+        },
+      )
+      return NextResponse.json({ data: updated }, { status: 200 })
+    },
+  )
 }

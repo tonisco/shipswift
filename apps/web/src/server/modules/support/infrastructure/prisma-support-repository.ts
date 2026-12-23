@@ -374,6 +374,21 @@ export class PrismaSupportRepository implements SupportRepository {
         ) {
           throw new ConflictError("Assigned user must be operations or finance staff.")
         }
+        const assignment = await tx.staffAssignment.findUnique({
+          where: {
+            userId_companyId: {
+              userId: input.assignedStaffId,
+              companyId: existing.companyId,
+            },
+          },
+          select: { id: true },
+        })
+        if (!assignment) {
+          throw new ConflictError(
+            "Assigned staff member is not assigned to this customer company.",
+            "staff_not_assigned_to_company",
+          )
+        }
       }
 
       const updated = await tx.supportTicket.update({

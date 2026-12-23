@@ -39,12 +39,16 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "tickets.create" }, async (requestId) => {
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createSupportTicketSchema)
-    const ticket = await createSupportTicketForActor(createSupportRepo(), actor, body, {
-      requestId,
-    })
-    return NextResponse.json({ data: ticket }, { status: 201 })
-  })
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "tickets.create" },
+    async (requestId) => {
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createSupportTicketSchema)
+      const ticket = await createSupportTicketForActor(createSupportRepo(), actor, body, {
+        requestId,
+      })
+      return NextResponse.json({ data: ticket }, { status: 201 })
+    },
+  )
 }
