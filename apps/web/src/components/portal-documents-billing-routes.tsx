@@ -133,6 +133,7 @@ async function PortalDocumentsInner({
           <DocumentsDirectoryView
             portal={portal}
             initialDocuments={page.items}
+            initialNextCursor={page.nextCursor}
             initialQuery={q}
             initialStatus={reviewStatus}
             initialCategory={category}
@@ -235,8 +236,7 @@ async function PortalDocumentDetailInner({
         const doc = await runPortalRead(() =>
           getDocumentForActor(createDocumentsRepo(), actor, documentId),
         )
-        const canReview =
-          portal === "admin" && (actor.staffRole === "operations" || actor.staffRole === "finance")
+        const canReview = portal === "admin" && actor.staffRole === "operations"
         return <DocumentDetailView portal={portal} initialDocument={doc} canReview={canReview} />
       }}
     />
@@ -288,6 +288,7 @@ async function PortalInvoicesInner({
           <InvoicesDirectoryView
             portal={portal}
             initialInvoices={page.items}
+            initialNextCursor={page.nextCursor}
             initialQuery={q}
             initialStatus={status}
             canCreateInvoice={canCreateInvoice}

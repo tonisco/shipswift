@@ -23,7 +23,7 @@ import { FormSelectField, FormTextareaField, FormTextField } from "@/components/
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { DOCUMENT_CATEGORIES, DOCUMENT_REVIEW_STATUSES } from "@/contracts/documents"
-import { WebApiError, webApiFetch } from "@/lib/client-api"
+import { WebApiError, webApiFetch, webApiFetchPaged } from "@/lib/client-api"
 import type { DocumentView } from "@/server/modules/documents/domain/document"
 
 export interface DocumentCompanyOption {
@@ -97,18 +97,32 @@ const documentFiltersSchema = z.object({
 export function DocumentsDirectoryView({
   portal,
   initialDocuments,
+  initialNextCursor = null,
   initialQuery,
   initialStatus,
   initialCategory,
 }: {
   readonly portal: "client" | "admin"
   readonly initialDocuments: readonly DocumentView[]
+  readonly initialNextCursor?: string | null
   readonly initialQuery?: string
   readonly initialStatus?: string
   readonly initialCategory?: string
 }) {
   const router = useRouter()
   const base = `/${portal}`
+  const [prevInitialDocuments, setPrevInitialDocuments] = useState(initialDocuments)
+  const [documents, setDocuments] = useState(initialDocuments)
+  const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  if (prevInitialDocuments !== initialDocuments) {
+    setPrevInitialDocuments(initialDocuments)
+    setDocuments(initialDocuments)
+    setNextCursor(initialNextCursor)
+  }
+
   const { control, handleSubmit } = useForm<
     z.input<typeof documentFiltersSchema>,
     unknown,
@@ -129,6 +143,29 @@ export function DocumentsDirectoryView({
     if (values.category) params.set("category", values.category)
     const qs = params.toString()
     router.push(`${base}/documents${qs ? `?${qs}` : ""}`)
+  }
+
+  async function handleLoadMore() {
+    if (!nextCursor) return
+    setLoadingMore(true)
+    setLoadError(null)
+    try {
+      const params = new URLSearchParams()
+      if (initialQuery?.trim()) params.set("q", initialQuery.trim())
+      if (initialStatus?.trim()) params.set("reviewStatus", initialStatus.trim())
+      if (initialCategory?.trim()) params.set("category", initialCategory.trim())
+      params.set("cursor", nextCursor)
+      params.set("limit", "50")
+      const page = await webApiFetchPaged<readonly DocumentView[]>(
+        `/documents?${params.toString()}`,
+      )
+      setDocuments((prev) => [...prev, ...page.data])
+      setNextCursor(page.page.nextCursor)
+    } catch (err) {
+      setLoadError(err instanceof WebApiError ? err.message : "Could not load more documents.")
+    } finally {
+      setLoadingMore(false)
+    }
   }
 
   return (
@@ -193,7 +230,14 @@ export function DocumentsDirectoryView({
         </CardContent>
       </Card>
 
-      {initialDocuments.length === 0 ? (
+      {loadError ? (
+        <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{loadError}</span>
+        </div>
+      ) : null}
+
+      {documents.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="p-8 text-center">
             <FileText className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
@@ -207,8 +251,10 @@ export function DocumentsDirectoryView({
       ) : (
         <Card className="overflow-hidden">
           <div className="divide-y divide-border">
-            {initialDocuments.map((doc) => {
-              const latest = doc.versions[doc.versions.length - 1]
+            {documents.map((doc) => {
+              const latest =
+                doc.versions.find((v) => v.versionNumber === doc.currentVersionNumber) ??
+                doc.versions[doc.versions.length - 1]
               return (
                 <div
                   key={doc.id}
@@ -256,6 +302,19 @@ export function DocumentsDirectoryView({
               )
             })}
           </div>
+          {nextCursor ? (
+            <div className="border-t border-border p-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="h-10 px-4 text-xs font-semibold text-navy"
+              >
+                {loadingMore ? "Loading..." : "Load more"}
+              </Button>
+            </div>
+          ) : null}
         </Card>
       )}
     </div>
@@ -291,7 +350,7 @@ export function DocumentUploadView({
   readonly defaultTicketId?: string
 }) {
   const base = `/${portal}`
-  const idempotencyRef = useRef<string | null>(null)
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [uploadedDoc, setUploadedDoc] = useState<DocumentView | null>(null)
@@ -336,8 +395,16 @@ export function DocumentUploadView({
       setError("Choose a PDF, PNG, JPEG, or CSV file to upload.")
       return
     }
-    if (!idempotencyRef.current) {
-      idempotencyRef.current = generateIdempotencyKey("doc-up")
+    const fingerprint = JSON.stringify({
+      companyId: values.companyId || "",
+      shipmentId: values.shipmentId || "",
+      title: values.title.trim() || selectedFile.name,
+      category: values.category,
+      fileName: selectedFile.name,
+      sizeBytes: selectedFile.size,
+    })
+    if (!idempotencyRef.current || idempotencyRef.current.fingerprint !== fingerprint) {
+      idempotencyRef.current = { fingerprint, key: generateIdempotencyKey("doc-up") }
     }
 
     try {
@@ -351,7 +418,7 @@ export function DocumentUploadView({
         readonly versionId: string
       }>("/documents/uploads", {
         method: "POST",
-        headers: { "Idempotency-Key": idempotencyRef.current },
+        headers: { "Idempotency-Key": idempotencyRef.current.key },
         body: JSON.stringify({
           ...(values.companyId ? { companyId: values.companyId } : {}),
           ...(values.shipmentId ? { shipmentId: values.shipmentId } : {}),
