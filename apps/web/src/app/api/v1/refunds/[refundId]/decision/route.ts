@@ -10,47 +10,51 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ refundId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "refunds.decide" }, async (requestId) => {
-    const { refundId } = await context.params
-    assertValidUuid(refundId, "refundId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, decideRefundSchema)
-    const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "refunds.decide" },
+    async (requestId) => {
+      const { refundId } = await context.params
+      assertValidUuid(refundId, "refundId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, decideRefundSchema)
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
 
-    const result = await decideRefundForFinance(
-      createBillingRepo(),
-      createPaymentGatewayForProvider,
-      actor,
-      refundId,
-      body.action === "prepare"
-        ? {
-            action: "prepare",
-            approvedAmountMinor: body.approvedAmountMinor,
-            decisionNote: body.decisionNote,
-            requestId,
-          }
-        : body.action === "approve"
+      const result = await decideRefundForFinance(
+        createBillingRepo(),
+        createPaymentGatewayForProvider,
+        actor,
+        refundId,
+        body.action === "prepare"
           ? {
-              action: "approve",
+              action: "prepare",
+              approvedAmountMinor: body.approvedAmountMinor,
               decisionNote: body.decisionNote,
-              expectedApprovedAmountMinor: body.expectedApprovedAmountMinor,
-              idempotencyKey,
               requestId,
             }
-          : body.action === "decline"
+          : body.action === "approve"
             ? {
-                action: "decline",
+                action: "approve",
                 decisionNote: body.decisionNote,
+                expectedApprovedAmountMinor: body.expectedApprovedAmountMinor,
+                idempotencyKey,
                 requestId,
               }
-            : {
-                action: "reconcile",
-                providerRefundId: body.providerRefundId,
-                decisionNote: body.decisionNote,
-                requestId,
-              },
-    )
+            : body.action === "decline"
+              ? {
+                  action: "decline",
+                  decisionNote: body.decisionNote,
+                  requestId,
+                }
+              : {
+                  action: "reconcile",
+                  providerRefundId: body.providerRefundId,
+                  decisionNote: body.decisionNote,
+                  requestId,
+                },
+      )
 
-    return NextResponse.json({ data: result.refund }, { status: 200 })
-  })
+      return NextResponse.json({ data: result.refund }, { status: 200 })
+    },
+  )
 }

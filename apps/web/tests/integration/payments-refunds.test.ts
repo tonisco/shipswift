@@ -975,11 +975,42 @@ describe("R5 online payments, webhooks, reconciliation, and refunds (PostgreSQL 
         (await db.paymentAttempt.findUniqueOrThrow({ where: { id: second } })).refundedMinor,
       ).toBe(1000)
 
-      // List & get refunds & dashboard summary isolation
+      // Missing Idempotency-Key on createRefund returns 422
+      const missingKeyRefund = await createRefundRoute(
+        apiRequest("/api/v1/refunds", {
+          method: "POST",
+          cookie: cust1.cookie,
+          body: {
+            invoiceId: splitInvoice,
+            paymentAttemptId: second,
+            requestedAmountMinor: 500,
+            reason: "Missing key check",
+          },
+        }),
+      )
+      expect(missingKeyRefund.status).toBe(422)
+
+      // List & get refunds & cursor pagination + dashboard summary isolation
       const listCust1 = await listRefundsRoute(
-        apiRequest("/api/v1/refunds", { cookie: cust1.cookie }),
+        apiRequest("/api/v1/refunds?limit=1", { cookie: cust1.cookie }),
       )
       expect(listCust1.status).toBe(200)
+      const page1Json = (await listCust1.json()) as {
+        data: Array<{ id: string }>
+        page: { nextCursor: string | null }
+      }
+      expect(page1Json.data).toHaveLength(1)
+      expect(page1Json.page.nextCursor).toBeTruthy()
+      const listCust1Page2 = await listRefundsRoute(
+        apiRequest(
+          `/api/v1/refunds?limit=1&cursor=${encodeURIComponent(page1Json.page.nextCursor!)}`,
+          { cookie: cust1.cookie },
+        ),
+      )
+      expect(listCust1Page2.status).toBe(200)
+      const page2Json = (await listCust1Page2.json()) as { data: Array<{ id: string }> }
+      expect(page2Json.data).toHaveLength(1)
+      expect(page2Json.data[0]?.id).not.toBe(page1Json.data[0]?.id)
       const listCust2 = await listRefundsRoute(
         apiRequest("/api/v1/refunds", { cookie: cust2.cookie }),
       )

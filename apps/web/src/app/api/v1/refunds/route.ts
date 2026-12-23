@@ -3,7 +3,7 @@ import { NextResponse } from "next/server"
 import { createRefundRequestSchema } from "@/contracts/payments"
 import { resolveServerActor } from "@/server/auth/session"
 import { createBillingRepo } from "@/server/composition/billing"
-import { parseJsonBody, withApiHandler } from "@/server/http/api"
+import { assertValidUuid, parseJsonBody, withApiHandler } from "@/server/http/api"
 import {
   createRefundRequestForActor,
   listRefundsForActor,
@@ -14,6 +14,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     const actor = await resolveServerActor(request.headers)
     const { searchParams } = new URL(request.url)
     const invoiceId = searchParams.get("invoiceId")?.trim() || undefined
+    if (invoiceId) {
+      assertValidUuid(invoiceId, "invoiceId")
+    }
     const limitParam = searchParams.get("limit")
     const parsedLimit = limitParam ? Number(limitParam) : undefined
     const cursor = searchParams.get("cursor")?.trim() || undefined
@@ -32,20 +35,24 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "refunds.create" }, async (requestId) => {
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createRefundRequestSchema)
-    const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "refunds.create" },
+    async (requestId) => {
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createRefundRequestSchema)
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
 
-    const result = await createRefundRequestForActor(createBillingRepo(), actor, {
-      ...body,
-      idempotencyKey,
-      requestId,
-    })
+      const result = await createRefundRequestForActor(createBillingRepo(), actor, {
+        ...body,
+        idempotencyKey,
+        requestId,
+      })
 
-    return NextResponse.json(
-      { data: result.refund },
-      { status: result.idempotentReplay ? 200 : 201 },
-    )
-  })
+      return NextResponse.json(
+        { data: result.refund },
+        { status: result.idempotentReplay ? 200 : 201 },
+      )
+    },
+  )
 }
