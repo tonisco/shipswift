@@ -25,45 +25,38 @@ export async function GET(request: Request): Promise<NextResponse> {
     const cursor = searchParams.get("cursor")?.trim() || undefined
 
     const result = await listClaimsForActor(createBillingRepo(), actor, {
+      status: statusParam as ClaimStatus | undefined,
+      search,
       cursor,
       limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
     })
 
-    const filtered = result.items.filter((item) => {
-      if (statusParam && item.status !== (statusParam as ClaimStatus)) return false
-      if (
-        search &&
-        !`${item.reference} ${item.subject} ${item.companyName ?? ""}`
-          .toLowerCase()
-          .includes(search.toLowerCase())
-      ) {
-        return false
-      }
-      return true
-    })
-
     return NextResponse.json(
-      { data: filtered, page: { nextCursor: result.nextCursor } },
+      { data: result.items, page: { nextCursor: result.nextCursor } },
       { status: 200 },
     )
   })
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "claims.create" }, async (requestId) => {
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createClaimSchema)
-    const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "claims.create" },
+    async (requestId) => {
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createClaimSchema)
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
 
-    const result = await createClaimForActor(createBillingRepo(), actor, {
-      ...body,
-      idempotencyKey,
-      requestId,
-    })
+      const result = await createClaimForActor(createBillingRepo(), actor, {
+        ...body,
+        idempotencyKey,
+        requestId,
+      })
 
-    return NextResponse.json(
-      { data: result.claim },
-      { status: result.idempotentReplay ? 200 : 201 },
-    )
-  })
+      return NextResponse.json(
+        { data: result.claim },
+        { status: result.idempotentReplay ? 200 : 201 },
+      )
+    },
+  )
 }

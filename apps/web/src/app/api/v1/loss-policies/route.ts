@@ -18,13 +18,17 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "loss_policies.create" }, async (requestId) => {
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createLossPolicySchema)
-    const policy = await createLossPolicyForStaff(createBillingRepo(), actor, {
-      ...body,
-      requestId,
-    })
-    return NextResponse.json({ data: policy }, { status: 201 })
-  })
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "loss_policies.create" },
+    async (requestId) => {
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createLossPolicySchema)
+      const policy = await createLossPolicyForStaff(createBillingRepo(), actor, {
+        ...body,
+        requestId,
+      })
+      return NextResponse.json({ data: policy }, { status: 201 })
+    },
+  )
 }

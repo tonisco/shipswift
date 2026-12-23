@@ -10,17 +10,21 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ claimId: string }> },
 ): Promise<NextResponse> {
-  return withApiHandler(request, { operation: "claims.add_message" }, async (requestId) => {
-    const { claimId } = await context.params
-    assertValidUuid(claimId, "claimId")
-    const actor = await resolveServerActor(request.headers)
-    const body = await parseJsonBody(request, createClaimMessageSchema)
+  return withApiHandler(
+    request,
+    { mutation: true, operation: "claims.add_message" },
+    async (requestId) => {
+      const { claimId } = await context.params
+      assertValidUuid(claimId, "claimId")
+      const actor = await resolveServerActor(request.headers)
+      const body = await parseJsonBody(request, createClaimMessageSchema)
 
-    const updated = await addClaimMessageForActor(createBillingRepo(), actor, claimId, {
-      ...body,
-      requestId,
-    })
+      const updated = await addClaimMessageForActor(createBillingRepo(), actor, claimId, {
+        ...body,
+        requestId,
+      })
 
-    return NextResponse.json({ data: updated }, { status: 201 })
-  })
+      return NextResponse.json({ data: updated }, { status: 201 })
+    },
+  )
 }
