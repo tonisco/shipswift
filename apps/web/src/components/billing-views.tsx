@@ -21,7 +21,7 @@ import { z } from "zod"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { FormSelectField, FormTextField } from "@/components/ui/form-field"
+import { FormSelectField, FormTextareaField, FormTextField } from "@/components/ui/form-field"
 import {
   INVOICE_LINE_KINDS,
   INVOICE_STATUSES,
@@ -33,7 +33,7 @@ import {
   minorToMajorInput,
   parseMajorInputToMinor,
 } from "@/contracts/money"
-import { WebApiError, webApiFetch } from "@/lib/client-api"
+import { WebApiError, webApiFetch, webApiFetchPaged } from "@/lib/client-api"
 import type {
   InvoiceView,
   PaymentAttemptView,
@@ -108,6 +108,7 @@ const createInvoiceFormSchema = z.object({
 export function InvoicesDirectoryView({
   portal,
   initialInvoices,
+  initialNextCursor = null,
   initialQuery,
   initialStatus,
   canCreateInvoice,
@@ -117,6 +118,7 @@ export function InvoicesDirectoryView({
 }: {
   readonly portal: "client" | "admin"
   readonly initialInvoices: readonly InvoiceView[]
+  readonly initialNextCursor?: string | null
   readonly initialQuery?: string
   readonly initialStatus?: string
   readonly canCreateInvoice: boolean
@@ -129,7 +131,17 @@ export function InvoicesDirectoryView({
   const idempotencyRef = useRef<string | null>(null)
 
   const [showCreate, setShowCreate] = useState(false)
+  const [prevInitialInvoices, setPrevInitialInvoices] = useState(initialInvoices)
+  const [invoices, setInvoices] = useState(initialInvoices)
+  const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  if (prevInitialInvoices !== initialInvoices) {
+    setPrevInitialInvoices(initialInvoices)
+    setInvoices(initialInvoices)
+    setNextCursor(initialNextCursor)
+  }
 
   const filterForm = useForm<
     z.input<typeof invoiceFiltersSchema>,
@@ -180,6 +192,26 @@ export function InvoicesDirectoryView({
     if (values.status) params.set("status", values.status)
     const qs = params.toString()
     router.push(`${base}/invoices${qs ? `?${qs}` : ""}`)
+  }
+
+  async function handleLoadMore() {
+    if (!nextCursor) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const params = new URLSearchParams()
+      if (initialQuery?.trim()) params.set("q", initialQuery.trim())
+      if (initialStatus?.trim()) params.set("status", initialStatus.trim())
+      params.set("cursor", nextCursor)
+      params.set("limit", "50")
+      const page = await webApiFetchPaged<readonly InvoiceView[]>(`/invoices?${params.toString()}`)
+      setInvoices((prev) => [...prev, ...page.data])
+      setNextCursor(page.page.nextCursor)
+    } catch (err) {
+      setError(err instanceof WebApiError ? err.message : "Could not load more invoices.")
+    } finally {
+      setLoadingMore(false)
+    }
   }
 
   async function handleCreateInvoice(values: z.output<typeof createInvoiceFormSchema>) {
@@ -409,7 +441,7 @@ export function InvoicesDirectoryView({
         </Card>
       ) : null}
 
-      {initialInvoices.length === 0 ? (
+      {invoices.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="p-8 text-center">
             <FileSpreadsheet className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
@@ -423,7 +455,7 @@ export function InvoicesDirectoryView({
       ) : (
         <Card className="overflow-hidden">
           <div className="divide-y divide-border">
-            {initialInvoices.map((inv) => (
+            {invoices.map((inv) => (
               <div
                 key={inv.id}
                 className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
@@ -470,6 +502,19 @@ export function InvoicesDirectoryView({
               </div>
             ))}
           </div>
+          {nextCursor ? (
+            <div className="border-t border-border p-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="h-10 px-4 text-xs font-semibold text-navy"
+              >
+                {loadingMore ? "Loading..." : "Load more"}
+              </Button>
+            </div>
+          ) : null}
         </Card>
       )}
     </div>
@@ -500,6 +545,11 @@ const adjustmentFormSchema = z.object({
   amountMajor: z.string().min(1, "Enter adjustment amount."),
 })
 
+const draftEditFormSchema = z.object({
+  dueDate: z.string().trim().min(8, "Select a due date."),
+  notes: z.string().trim().max(1000),
+})
+
 export function InvoiceDetailView({
   portal,
   initialInvoice,
@@ -519,7 +569,7 @@ export function InvoiceDetailView({
 }) {
   const router = useRouter()
   const base = `/${portal}`
-  const settlementKeyRef = useRef<string | null>(null)
+  const settlementKeyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const [invoice, setInvoice] = useState(initialInvoice)
   const [actionBusy, setActionBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -565,11 +615,25 @@ export function InvoiceDetailView({
     },
   })
 
+  const draftEditForm = useForm<
+    z.input<typeof draftEditFormSchema>,
+    unknown,
+    z.output<typeof draftEditFormSchema>
+  >({
+    resolver: zodResolver(draftEditFormSchema),
+    defaultValues: {
+      dueDate: initialInvoice.dueDate.toISOString().slice(0, 10),
+      notes: initialInvoice.notes ?? "",
+    },
+  })
+
+  const hasUnapprovedLines = invoice.lines.some((line) => !line.isApproved)
   const busy =
     actionBusy ||
     settlementForm.formState.isSubmitting ||
     carrierCostForm.formState.isSubmitting ||
-    adjustmentForm.formState.isSubmitting
+    adjustmentForm.formState.isSubmitting ||
+    draftEditForm.formState.isSubmitting
 
   async function handleIssueInvoice() {
     setError(null)
@@ -593,6 +657,25 @@ export function InvoiceDetailView({
     }
   }
 
+  async function handleUpdateDraft(values: z.output<typeof draftEditFormSchema>) {
+    setError(null)
+    setMessage(null)
+    try {
+      const updated = await webApiFetch<InvoiceView>(`/invoices/${invoice.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          dueDate: values.dueDate,
+          notes: values.notes.trim() || null,
+        }),
+      })
+      setInvoice(updated)
+      setMessage("Updated draft invoice details.")
+      router.refresh()
+    } catch (err) {
+      setError(err instanceof WebApiError ? err.message : "Failed to update draft invoice.")
+    }
+  }
+
   async function handleRecordSettlement(values: z.output<typeof settlementFormSchema>) {
     setError(null)
     setMessage(null)
@@ -601,8 +684,16 @@ export function InvoiceDetailView({
       setError("Enter a positive settlement amount.")
       return
     }
-    if (!settlementKeyRef.current) {
-      settlementKeyRef.current = generateIdempotencyKey("settle")
+    const payload = {
+      amountMinor,
+      method: values.method,
+      externalReference: values.externalReference.trim(),
+      settledAt: values.settledAt,
+      evidenceNotes: values.evidenceNotes.trim() || null,
+    }
+    const fingerprint = JSON.stringify(payload)
+    if (!settlementKeyRef.current || settlementKeyRef.current.fingerprint !== fingerprint) {
+      settlementKeyRef.current = { fingerprint, key: generateIdempotencyKey("settle") }
     }
     try {
       const res = await webApiFetch<{
@@ -610,14 +701,8 @@ export function InvoiceDetailView({
         readonly receipt: ReceiptView
       }>(`/invoices/${invoice.id}/settlements`, {
         method: "POST",
-        headers: { "Idempotency-Key": settlementKeyRef.current },
-        body: JSON.stringify({
-          amountMinor,
-          method: values.method,
-          externalReference: values.externalReference.trim(),
-          settledAt: values.settledAt,
-          evidenceNotes: values.evidenceNotes.trim() || null,
-        }),
+        headers: { "Idempotency-Key": settlementKeyRef.current.key },
+        body: fingerprint,
       })
       settlementKeyRef.current = null
       setInvoice(res.invoice)
@@ -1114,14 +1199,57 @@ export function InvoiceDetailView({
               <p className="text-xs text-muted-foreground">
                 Snapshots the company BillingProfile and locks customer-facing draft lines.
               </p>
+              {hasUnapprovedLines ? (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                  Approve pending credit lines before issuing.
+                </p>
+              ) : null}
               <Button
                 type="button"
-                disabled={busy}
+                disabled={busy || hasUnapprovedLines}
                 onClick={handleIssueInvoice}
                 className="h-11 w-full text-sm font-semibold text-navy-deep"
               >
                 Issue invoice now
               </Button>
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {canManageFinance && invoice.status === "draft" ? (
+          <Card>
+            <CardContent className="p-5">
+              <form
+                onSubmit={draftEditForm.handleSubmit(handleUpdateDraft)}
+                className="flex flex-col gap-3"
+              >
+                <h3 className="text-sm font-bold text-navy">Edit draft details</h3>
+                <FormTextField
+                  control={draftEditForm.control}
+                  name="dueDate"
+                  type="date"
+                  label="Due date"
+                  required
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="h-11 bg-surface"
+                />
+                <FormTextareaField
+                  control={draftEditForm.control}
+                  name="notes"
+                  rows={2}
+                  label="Invoice notes"
+                  labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="bg-surface p-2"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-10 w-full bg-surface text-xs font-semibold text-navy hover:bg-white"
+                >
+                  Save draft changes
+                </Button>
+              </form>
             </CardContent>
           </Card>
         ) : null}
