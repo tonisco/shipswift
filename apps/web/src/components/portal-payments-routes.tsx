@@ -195,7 +195,9 @@ async function PortalRefundsInner({
   readonly searchParams: Promise<{ invoiceId?: string; invoice?: string }>
 }) {
   const { invoiceId, invoice } = await searchParams
-  const preselectedInvoiceId = invoiceId?.trim() || invoice?.trim() || undefined
+  const rawInvoiceId = invoiceId?.trim() || invoice?.trim() || undefined
+  const preselectedInvoiceId =
+    rawInvoiceId && UUID_REGEX.test(rawInvoiceId) ? rawInvoiceId : undefined
 
   return (
     <PortalPageFrame
@@ -209,7 +211,9 @@ async function PortalRefundsInner({
         const [refundsPage, invoicesForRefund] = await Promise.all([
           runPortalRead(() => listRefundsForActor(billingRepo, actor, { limit: 50 })),
           canCreateRefund
-            ? runPortalRead(() => listRefundSourcesForActor(billingRepo, actor))
+            ? runPortalRead(() =>
+                listRefundSourcesForActor(billingRepo, actor, preselectedInvoiceId),
+              )
             : Promise.resolve([]),
         ])
 
@@ -217,6 +221,7 @@ async function PortalRefundsInner({
           <RefundsDirectoryView
             portal={portal}
             initialRefunds={refundsPage.items}
+            initialNextCursor={refundsPage.nextCursor}
             canCreateRefund={canCreateRefund}
             invoicesForRefund={invoicesForRefund}
             initialInvoiceId={preselectedInvoiceId}

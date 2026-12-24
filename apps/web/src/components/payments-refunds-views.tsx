@@ -32,7 +32,7 @@ import {
   minorToMajorInput,
   parseMajorInputToMinor,
 } from "@/contracts/money"
-import { WebApiError, webApiFetch } from "@/lib/client-api"
+import { WebApiError, webApiFetch, webApiFetchPaged } from "@/lib/client-api"
 import type {
   InvoiceView,
   PaymentAttemptView,
@@ -639,22 +639,52 @@ const createRefundFormSchema = z.object({
 export function RefundsDirectoryView({
   portal,
   initialRefunds,
+  initialNextCursor = null,
   canCreateRefund,
   invoicesForRefund,
   initialInvoiceId,
 }: {
   readonly portal: "client" | "admin"
   readonly initialRefunds: readonly RefundRequestView[]
+  readonly initialNextCursor?: string | null
   readonly canCreateRefund: boolean
   readonly invoicesForRefund: readonly RefundInvoiceOption[]
   readonly initialInvoiceId?: string
 }) {
   const router = useRouter()
   const base = `/${portal}`
-  const idempotencyKeyRef = useRef<string | null>(null)
+  const idempotencyKeyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const initialSelectedInvoice =
     invoicesForRefund.find((i) => i.id === initialInvoiceId) ?? invoicesForRefund[0]
+  const [prevInitialRefunds, setPrevInitialRefunds] = useState(initialRefunds)
+  const [refunds, setRefunds] = useState(initialRefunds)
+  const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  if (prevInitialRefunds !== initialRefunds) {
+    setPrevInitialRefunds(initialRefunds)
+    setRefunds(initialRefunds)
+    setNextCursor(initialNextCursor)
+  }
+
+  async function handleLoadMoreRefunds() {
+    if (!nextCursor) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const params = new URLSearchParams({ cursor: nextCursor, limit: "50" })
+      const page = await webApiFetchPaged<readonly RefundRequestView[]>(
+        `/refunds?${params.toString()}`,
+      )
+      setRefunds((prev) => [...prev, ...page.data])
+      setNextCursor(page.page.nextCursor)
+    } catch (err) {
+      setError(err instanceof WebApiError ? err.message : "Could not load more refunds.")
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const {
     control,
@@ -710,21 +740,23 @@ export function RefundsDirectoryView({
       setError("Enter a positive refund amount.")
       return
     }
-    if (!idempotencyKeyRef.current) {
-      idempotencyKeyRef.current = generateIdempotencyKey("refund")
+    const payload = {
+      invoiceId: invoiceMatch.id,
+      paymentAttemptId: invoiceMatch.paymentAttemptId,
+      offlineSettlement: !invoiceMatch.paymentAttemptId,
+      requestedAmountMinor,
+      reason: values.reason.trim(),
+    }
+    const fingerprint = JSON.stringify(payload)
+    if (!idempotencyKeyRef.current || idempotencyKeyRef.current.fingerprint !== fingerprint) {
+      idempotencyKeyRef.current = { fingerprint, key: generateIdempotencyKey("refund") }
     }
     setError(null)
     try {
       const created = await webApiFetch<RefundRequestView>("/refunds", {
         method: "POST",
-        headers: { "Idempotency-Key": idempotencyKeyRef.current },
-        body: JSON.stringify({
-          invoiceId: invoiceMatch.id,
-          paymentAttemptId: invoiceMatch.paymentAttemptId,
-          offlineSettlement: !invoiceMatch.paymentAttemptId,
-          requestedAmountMinor,
-          reason: values.reason.trim(),
-        }),
+        headers: { "Idempotency-Key": idempotencyKeyRef.current.key },
+        body: fingerprint,
       })
       idempotencyKeyRef.current = null
       router.push(`${base}/refunds/${created.id}`)
@@ -804,7 +836,7 @@ export function RefundsDirectoryView({
         </Card>
       ) : null}
 
-      {initialRefunds.length === 0 ? (
+      {refunds.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="p-8 text-center">
             <RotateCcw className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
@@ -817,7 +849,7 @@ export function RefundsDirectoryView({
       ) : (
         <Card className="overflow-hidden">
           <div className="divide-y divide-border">
-            {initialRefunds.map((rf) => (
+            {refunds.map((rf) => (
               <div
                 key={rf.id}
                 className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
@@ -854,6 +886,19 @@ export function RefundsDirectoryView({
               </div>
             ))}
           </div>
+          {nextCursor ? (
+            <div className="border-t border-border p-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore}
+                onClick={handleLoadMoreRefunds}
+                className="h-10 px-4 text-xs font-semibold text-navy"
+              >
+                {loadingMore ? "Loading..." : "Load more"}
+              </Button>
+            </div>
+          ) : null}
         </Card>
       )}
     </div>
@@ -886,7 +931,7 @@ export function RefundDetailView({
 }) {
   const router = useRouter()
   const base = `/${portal}`
-  const approveKeyRef = useRef<string | null>(null)
+  const approveKeyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const [refund, setRefund] = useState(initialRefund)
   const [reconcileBusy, setReconcileBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -984,18 +1029,22 @@ export function RefundDetailView({
   async function handleApprove(values: z.output<typeof refundApproveFormSchema>) {
     setError(null)
     setMessage(null)
-    if (!approveKeyRef.current) {
-      approveKeyRef.current = generateIdempotencyKey("refund-approve")
+    const fingerprint = JSON.stringify({
+      action: "approve",
+      expectedApprovedAmountMinor: refund.approvedAmountMinor,
+      decisionNote: values.approvalNote.trim(),
+    })
+    if (!approveKeyRef.current || approveKeyRef.current.fingerprint !== fingerprint) {
+      approveKeyRef.current = {
+        fingerprint,
+        key: generateIdempotencyKey("refund-approve"),
+      }
     }
     try {
       const updated = await webApiFetch<RefundRequestView>(`/refunds/${refund.id}/decision`, {
         method: "POST",
-        headers: { "Idempotency-Key": approveKeyRef.current },
-        body: JSON.stringify({
-          action: "approve",
-          expectedApprovedAmountMinor: refund.approvedAmountMinor,
-          decisionNote: values.approvalNote.trim(),
-        }),
+        headers: { "Idempotency-Key": approveKeyRef.current.key },
+        body: fingerprint,
       })
       approveKeyRef.current = null
       setRefund(updated)
