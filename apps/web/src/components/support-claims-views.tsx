@@ -529,7 +529,7 @@ const lossPolicyFormSchema = z.object({
   companySharePercent: z
     .number()
     .gt(0, "Company share percentage must be between 0 and 100.")
-    .lt(100, "Company share percentage must be under 100."),
+    .lte(100, "Company share percentage cannot exceed 100."),
   termsSummary: z.string().trim().min(5, "Enter policy terms summary.").max(1000),
 })
 
@@ -679,7 +679,7 @@ export function ClaimsDirectoryView({
             <p className="mt-2 text-sm text-muted-foreground">
               {policy
                 ? policy.termsSummary
-                : "Finance or configuration administration must publish a non-zero loss-sharing percentage strictly between 0% and 100% before claim payouts can be assessed or approved."}
+                : "Finance or configuration administration must publish a non-zero loss-sharing percentage between 0.01% and 100% before claim payouts can be assessed or approved."}
             </p>
           </CardContent>
         </Card>
@@ -854,8 +854,8 @@ export function ClaimsDirectoryView({
                   type="number"
                   step="0.5"
                   min="0.01"
-                  max="99.99"
-                  label="Company share percentage (1–99)"
+                  max="100"
+                  label="Company share percentage (0.01–100)"
                   required
                   labelClassName="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                   className="h-11 bg-surface"
@@ -975,6 +975,7 @@ export function ClaimDetailView({
   })
 
   const selfApprovalBlocked = claim.assessedById !== null && claim.assessedById === currentUserId
+  const decisionKeyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const busy =
     decisionBusy ||
     messageForm.formState.isSubmitting ||
@@ -1005,11 +1006,19 @@ export function ClaimDetailView({
     setMessage(null)
     setDecisionBusy(true)
     try {
+      const fingerprint = JSON.stringify(payload)
+      if (!decisionKeyRef.current || decisionKeyRef.current.fingerprint !== fingerprint) {
+        decisionKeyRef.current = {
+          fingerprint,
+          key: generateIdempotencyKey("claim-dec"),
+        }
+      }
       const updated = await webApiFetch<ClaimView>(`/claims/${claim.id}/decision`, {
         method: "POST",
-        headers: { "Idempotency-Key": generateIdempotencyKey("claim-dec") },
-        body: JSON.stringify(payload),
+        headers: { "Idempotency-Key": decisionKeyRef.current.key },
+        body: fingerprint,
       })
+      decisionKeyRef.current = null
       setClaim(updated)
       if (updated.calculatedCompanyShareMinor !== null) {
         settleForm.setValue(
@@ -1208,16 +1217,18 @@ export function ClaimDetailView({
           <Card>
             <CardContent className="p-5">
               <form
-                onSubmit={opsForm.handleSubmit((values) =>
-                  runDecision(
-                    {
-                      action: "operational_review",
-                      status: values.status,
-                      note: values.note.trim(),
-                    },
-                    "Updated claim operational review status.",
-                  ),
-                )}
+                onSubmit={(event) =>
+                  void opsForm.handleSubmit((values) =>
+                    runDecision(
+                      {
+                        action: "operational_review",
+                        status: values.status,
+                        note: values.note.trim(),
+                      },
+                      "Updated claim operational review status.",
+                    ),
+                  )(event)
+                }
                 className="flex flex-col gap-3"
               >
                 <h3 className="text-sm font-bold text-navy">Operational review</h3>
@@ -1260,20 +1271,25 @@ export function ClaimDetailView({
           <Card>
             <CardContent className="p-5">
               <form
-                onSubmit={assessmentForm.handleSubmit((values) =>
-                  runDecision(
-                    {
-                      action: "prepare_assessment",
-                      claimedLossMinor: parseMajorToMinor(values.claimedLossMajor, claim.currency),
-                      documentedRecoveryMinor: parseMajorToMinor(
-                        values.recoveryMajor,
-                        claim.currency,
-                      ),
-                      assessmentReason: values.assessmentReason.trim(),
-                    },
-                    "Prepared finance loss-share assessment for second-approver signoff.",
-                  ),
-                )}
+                onSubmit={(event) =>
+                  void assessmentForm.handleSubmit((values) =>
+                    runDecision(
+                      {
+                        action: "prepare_assessment",
+                        claimedLossMinor: parseMajorToMinor(
+                          values.claimedLossMajor,
+                          claim.currency,
+                        ),
+                        documentedRecoveryMinor: parseMajorToMinor(
+                          values.recoveryMajor,
+                          claim.currency,
+                        ),
+                        assessmentReason: values.assessmentReason.trim(),
+                      },
+                      "Prepared finance loss-share assessment for second-approver signoff.",
+                    ),
+                  )(event)
+                }
                 className="flex flex-col gap-3"
               >
                 <h3 className="text-sm font-bold text-navy">Prepare loss-share assessment</h3>
@@ -1379,16 +1395,18 @@ export function ClaimDetailView({
           <Card>
             <CardContent className="p-5">
               <form
-                onSubmit={settleForm.handleSubmit((values) =>
-                  runDecision(
-                    {
-                      action: "settle",
-                      settlementReference: values.settlementReference.trim(),
-                      settledMinor: parseMajorToMinor(values.settledMajor, claim.currency),
-                    },
-                    "Settled approved claim.",
-                  ),
-                )}
+                onSubmit={(event) =>
+                  void settleForm.handleSubmit((values) =>
+                    runDecision(
+                      {
+                        action: "settle",
+                        settlementReference: values.settlementReference.trim(),
+                        settledMinor: parseMajorToMinor(values.settledMajor, claim.currency),
+                      },
+                      "Settled approved claim.",
+                    ),
+                  )(event)
+                }
                 className="flex flex-col gap-3"
               >
                 <h3 className="text-sm font-bold text-navy">Settle approved claim</h3>
@@ -1406,7 +1424,7 @@ export function ClaimDetailView({
                   name="settledMajor"
                   type="number"
                   step="0.01"
-                  min="0"
+                  min="0.01"
                   valueAsNumber={false}
                   label={`Settled amount (${claim.currency})`}
                   required
