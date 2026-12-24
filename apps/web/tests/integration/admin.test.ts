@@ -14,6 +14,7 @@ import { POST as retryIntegrationEventRoute } from "@/app/api/v1/integrations/[i
 import { GET as listIntegrationEventsRoute } from "@/app/api/v1/integrations/[integrationId]/events/route"
 import { GET as listIntegrationsRoute } from "@/app/api/v1/integrations/route"
 import { POST as issueInvoiceRoute } from "@/app/api/v1/invoices/[invoiceId]/issue/route"
+import { PATCH as patchInvoiceRoute } from "@/app/api/v1/invoices/[invoiceId]/route"
 import { GET as listInvoicesRoute, POST as createInvoiceRoute } from "@/app/api/v1/invoices/route"
 import { PATCH as updateTemplateRoute } from "@/app/api/v1/notification-templates/[templateId]/route"
 import { POST as testTemplateRoute } from "@/app/api/v1/notification-templates/[templateId]/test/route"
@@ -975,11 +976,42 @@ describe("R6 admin configuration, templates, integrations, carrier webhooks, and
       }),
     )
     expect(invCreateRes.status).toBe(201)
-    const invoiceId = ((await invCreateRes.json()) as { data: { id: string } }).data.id
-    await issueInvoiceRoute(
+    const invCreatedPayload = (await invCreateRes.json()) as {
+      data: { id: string; lines: Array<{ id: string; kind: string }> }
+    }
+    const invoiceId = invCreatedPayload.data.id
+    const creditLineId = invCreatedPayload.data.lines.find((line) => line.kind === "credit")?.id
+    expect(creditLineId).toBeTruthy()
+
+    const blockedIssueRes = await issueInvoiceRoute(
       apiRequest(`/api/v1/invoices/${invoiceId}/issue`, { method: "POST", cookie: finance.cookie }),
       { params: Promise.resolve({ invoiceId }) },
     )
+    expect(blockedIssueRes.status).toBe(409)
+
+    const finance2 = await createAuthedUser({
+      email: `r6-fin2-${suffix}@shipswift.example`,
+      name: "R6 Finance Approver",
+      staffRole: "finance",
+    })
+    createdUserIds.push(finance2.userId)
+    await grantVerifiedStaffSession(finance2.userId, finance2.cookie, [customer.companyId!])
+
+    const approveCreditRes = await patchInvoiceRoute(
+      apiRequest(`/api/v1/invoices/${invoiceId}`, {
+        method: "PATCH",
+        cookie: finance2.cookie,
+        body: { approveAdjustmentLineId: creditLineId },
+      }),
+      { params: Promise.resolve({ invoiceId }) },
+    )
+    expect(approveCreditRes.status).toBe(200)
+
+    const issueRes = await issueInvoiceRoute(
+      apiRequest(`/api/v1/invoices/${invoiceId}/issue`, { method: "POST", cookie: finance.cookie }),
+      { params: Promise.resolve({ invoiceId }) },
+    )
+    expect(issueRes.status).toBe(200)
 
     await prisma.invoice.create({
       data: {
@@ -1144,11 +1176,31 @@ describe("R6 admin configuration, templates, integrations, carrier webhooks, and
     )
     expect(expiredDownloadRes.status).toBe(409)
 
-    // Also ensure list routes work cleanly for finance & carriers
+    // Also ensure paginated list routes return { data, page: { nextCursor } }
     const exportsListRes = await listReportExportsRoute(
       apiRequest("/api/v1/reports/exports?reportType=finance", { cookie: finance.cookie }),
     )
     expect(exportsListRes.status).toBe(200)
+    const exportsListJson = (await exportsListRes.json()) as {
+      data: unknown[]
+      page: { nextCursor: string | null }
+    }
+    expect(exportsListJson.page).toBeDefined()
+
+    const [rulesListRes, areasListRes, templatesListRes] = await Promise.all([
+      listRateRulesRoute(apiRequest("/api/v1/rate-rules", { cookie: configAdmin.cookie })),
+      listServiceAreasRoute(apiRequest("/api/v1/service-areas", { cookie: configAdmin.cookie })),
+      listTemplatesRoute(
+        apiRequest("/api/v1/notification-templates", { cookie: configAdmin.cookie }),
+      ),
+    ])
+    for (const res of [rulesListRes, areasListRes, templatesListRes]) {
+      expect(res.status).toBe(200)
+      const json = (await res.json()) as { data: unknown[]; page: { nextCursor: string | null } }
+      expect(Array.isArray(json.data)).toBe(true)
+      expect("nextCursor" in json.page).toBe(true)
+    }
+
     const carriersListRes = await listCarriersRoute(
       apiRequest("/api/v1/carriers", { cookie: configAdmin.cookie }),
     )

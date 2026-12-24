@@ -664,7 +664,37 @@ describe("R4 documents, billing, loss sharing, claims, support, and worker integ
     )
     expect(forbiddenDocRes.status).toBe(403)
 
-    // Staff review
+    // Finance cannot review documents; only operations can
+    const finReviewRes = await reviewDocumentRoute(
+      new Request(`http://localhost:3000/api/v1/documents/${initJson.data.document.id}/review`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finLead.cookie,
+        },
+        body: JSON.stringify({ reviewStatus: "approved", reviewNote: "Unauthorized role" }),
+      }),
+      { params: Promise.resolve({ documentId: initJson.data.document.id }) },
+    )
+    expect(finReviewRes.status).toBe(403)
+
+    // Cross-origin CSRF rejection on cookie-authenticated mutation
+    const csrfRejectedRes = await reviewDocumentRoute(
+      new Request(`http://localhost:3000/api/v1/documents/${initJson.data.document.id}/review`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+          cookie: opsStaff.cookie,
+        },
+        body: JSON.stringify({ reviewStatus: "approved", reviewNote: "Cross-origin test" }),
+      }),
+      { params: Promise.resolve({ documentId: initJson.data.document.id }) },
+    )
+    expect(csrfRejectedRes.status).toBe(403)
+
+    // Staff review (operations)
     const reviewRes = await reviewDocumentRoute(
       new Request(`http://localhost:3000/api/v1/documents/${initJson.data.document.id}/review`, {
         method: "POST",
@@ -860,6 +890,27 @@ describe("R4 documents, billing, loss sharing, claims, support, and worker integ
     )
     expect(dupExtRes.status).toBe(409)
 
+    // Manual settlement rejects online_checkout method
+    const onlineMethodRes = await recordSettlementRoute(
+      new Request(`http://localhost:3000/api/v1/invoices/${invJson.data.id}/settlements`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finAssessor.cookie,
+          "idempotency-key": `settle-bad-method-${suffix}`,
+        },
+        body: JSON.stringify({
+          amountMinor: 10_000,
+          method: "online_checkout",
+          externalReference: `EXT-${suffix}-BADMETHOD`,
+          evidenceNotes: "Reject online_checkout as manual settlement",
+        }),
+      }),
+      { params: Promise.resolve({ invoiceId: invJson.data.id }) },
+    )
+    expect(onlineMethodRes.status).toBe(422)
+
     const receiptRes = await getReceiptRoute(
       new Request(`http://localhost:3000/api/v1/receipts/${settle1Json.data.receipt.id}`, {
         headers: { cookie: customer.cookie },
@@ -958,6 +1009,67 @@ describe("R4 documents, billing, loss sharing, claims, support, and worker integ
       { params: Promise.resolve({ claimId: claimJson.data.id }) },
     )
     expect(leadApproveRes.status).toBe(200)
+
+    // Claim settlement requires Idempotency-Key and rejects missing key cleanly
+    const settleMissingKeyRes = await decideClaimRoute(
+      new Request(`http://localhost:3000/api/v1/claims/${claimJson.data.id}/decision`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finLead.cookie,
+        },
+        body: JSON.stringify({
+          action: "settle",
+          settlementReference: `CLM-MISS-${suffix}`,
+          settledMinor: 20_000,
+        }),
+      }),
+      { params: Promise.resolve({ claimId: claimJson.data.id }) },
+    )
+    expect(settleMissingKeyRes.status).toBe(422)
+
+    // Loss-sharing policy accepts 100% and rejects > 100% (then restores 20% for downstream checks)
+    const over100Res = await createLossPolicyRoute(
+      new Request("http://localhost:3000/api/v1/loss-policies", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finLead.cookie,
+        },
+        body: JSON.stringify({ companySharePercent: 100.01, termsSummary: "Invalid over 100" }),
+      }),
+    )
+    expect(over100Res.status).toBe(422)
+
+    const exact100Res = await createLossPolicyRoute(
+      new Request("http://localhost:3000/api/v1/loss-policies", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finLead.cookie,
+        },
+        body: JSON.stringify({ companySharePercent: 100, termsSummary: "Full 100% coverage" }),
+      }),
+    )
+    expect(exact100Res.status).toBe(201)
+
+    await createLossPolicyRoute(
+      new Request("http://localhost:3000/api/v1/loss-policies", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: finLead.cookie,
+        },
+        body: JSON.stringify({
+          companySharePercent: 20,
+          termsSummary: "ShipSwift standard 20% verified net-loss cargo sharing policy.",
+        }),
+      }),
+    )
 
     // Internal claim note hidden from customer
     await addClaimMessageRoute(
