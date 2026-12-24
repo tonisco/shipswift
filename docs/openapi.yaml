@@ -28,6 +28,14 @@ tags:
     description: Guest quote intake, customer quote requests, staff pricing, and idempotent acceptance
   - name: Fulfilment
     description: Bookings, shipments, pickups, cargo invoices, intake inspections, delivery handoffs, and exceptions
+  - name: Documents
+    description: Private document uploads, malware scanning, review approvals, and short-lived downloads
+  - name: Billing
+    description: Invoices, verified settlements, receipts, disputes, online payments, and refunds
+  - name: Support
+    description: Customer and operations support tickets and internal notes
+  - name: Claims
+    description: Cargo loss-sharing policies, claims intake, dual-finance assessment, and settlement
   - name: Jobs
     description: Staff-scoped background outbox failed-job inspection and replay
   - name: Compliance
@@ -1428,17 +1436,55 @@ paths:
       tags: [Documents]
       operationId: listDocuments
       summary: List shipment, commercial, billing, or claim documents in actor scope
+      parameters:
+        - name: shipmentId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: reviewStatus
+          in: query
+          required: false
+          schema: { type: string }
+        - name: category
+          in: query
+          required: false
+          schema: { type: string }
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
           description: Documents page
+        "400":
+          description: Invalid query filter
+        "401":
+          description: Authentication required
   /documents/uploads:
     post:
       tags: [Documents]
       operationId: initiateDocumentUpload
       summary: Authorize a private object upload for a new document
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
       responses:
         "201":
           description: Document metadata created and private upload URL issued
+        "401":
+          description: Authentication required
+        "403":
+          description: Company or party write permission required
         "422":
           description: Unsupported file type or size
   /documents/{documentId}:
@@ -1454,6 +1500,8 @@ paths:
       responses:
         "200":
           description: Document details
+        "401":
+          description: Authentication required
         "404":
           description: Document not found
   /documents/{documentId}/versions:
@@ -1469,6 +1517,12 @@ paths:
       responses:
         "201":
           description: New document version authorized
+        "401":
+          description: Authentication required
+        "403":
+          description: Write permission required
+        "404":
+          description: Document not found
   /documents/{documentId}/complete:
     post:
       tags: [Documents]
@@ -1482,6 +1536,14 @@ paths:
       responses:
         "200":
           description: Upload completed with scan outcome
+        "401":
+          description: Authentication required
+        "403":
+          description: Write permission required
+        "404":
+          description: Document version not found
+        "422":
+          description: Uploaded file size or checksum mismatch
   /documents/{documentId}/download:
     post:
       tags: [Documents]
@@ -1495,13 +1557,17 @@ paths:
       responses:
         "200":
           description: Short-lived private download access. Send any returned data.download.headers with the GET request to data.download.downloadUrl, including If-Match for ETag-bound downloads.
+        "401":
+          description: Authentication required
+        "404":
+          description: Document not found
         "409":
           description: Version is quarantined or not yet cleanly scanned
   /documents/{documentId}/review:
     post:
       tags: [Documents]
       operationId: reviewDocument
-      summary: Approve or request changes on an uploaded document
+      summary: Approve or request changes on an uploaded document (operations only)
       parameters:
         - name: documentId
           in: path
@@ -1510,9 +1576,13 @@ paths:
       responses:
         "200":
           description: Review recorded
+        "401":
+          description: Authentication required
         "403":
-          description: Assigned staff permission required
-  /documents/transfer/{token}:
+          description: Assigned operations permission required
+        "409":
+          description: Current version is not cleanly scanned
+  /storage/transfer/{token}:
     get:
       tags: [Documents]
       operationId: downloadLocalPrivateObject
@@ -1545,19 +1615,51 @@ paths:
     get:
       tags: [Billing]
       operationId: listInvoices
-      summary: List invoices in actor company scope (margins restricted to finance)
+      summary: List invoices in actor company or active payer scope (margins restricted to finance)
+      parameters:
+        - name: shipmentId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          required: false
+          schema: { type: string }
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
           description: Invoices page
+        "401":
+          description: Authentication required
     post:
       tags: [Billing]
       operationId: createInvoice
       summary: Create a draft invoice (finance only)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
       responses:
         "201":
           description: Draft invoice created
+        "401":
+          description: Authentication required
         "403":
           description: Finance permission required
+        "409":
+          description: Company does not match payer or billing entity
   /invoices/{invoiceId}:
     get:
       tags: [Billing]
@@ -1571,6 +1673,12 @@ paths:
       responses:
         "200":
           description: Invoice detail
+        "401":
+          description: Authentication required
+        "403":
+          description: Invoice access forbidden
+        "404":
+          description: Invoice not found
     patch:
       tags: [Billing]
       operationId: updateInvoice
@@ -1583,8 +1691,12 @@ paths:
       responses:
         "200":
           description: Invoice updated
+        "401":
+          description: Authentication required
+        "403":
+          description: Permission required
         "409":
-          description: Issued invoice lines are immutable
+          description: Issued invoice lines are immutable or self-approval blocked
   /invoices/{invoiceId}/issue:
     post:
       tags: [Billing]
@@ -1598,19 +1710,33 @@ paths:
       responses:
         "200":
           description: Invoice issued
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance permission required
+        "409":
+          description: Draft already issued or contains unapproved credit lines
   /invoices/{invoiceId}/settlements:
     post:
       tags: [Billing]
       operationId: recordInvoiceSettlement
-      summary: Record a verified settlement and create an immutable receipt (finance only)
+      summary: Record a verified manual settlement and create an immutable receipt (finance only)
       parameters:
         - name: invoiceId
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
       responses:
         "201":
           description: Settlement and receipt created
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance permission required
         "409":
           description: Duplicate external reference or overpayment
   /receipts/{receiptId}:
@@ -1626,6 +1752,10 @@ paths:
       responses:
         "200":
           description: Receipt detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Receipt not found
   /tickets:
     get:
       tags: [Support]
@@ -1634,6 +1764,8 @@ paths:
       responses:
         "200":
           description: Support tickets page
+        "401":
+          description: Authentication required
     post:
       tags: [Support]
       operationId: createSupportTicket
@@ -1641,6 +1773,10 @@ paths:
       responses:
         "201":
           description: Support ticket created
+        "401":
+          description: Authentication required
+        "403":
+          description: Company access required
   /tickets/{ticketId}:
     get:
       tags: [Support]
@@ -1654,6 +1790,10 @@ paths:
       responses:
         "200":
           description: Support ticket detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Ticket not found
     patch:
       tags: [Support]
       operationId: updateSupportTicket
@@ -1666,6 +1806,12 @@ paths:
       responses:
         "200":
           description: Support ticket updated
+        "401":
+          description: Authentication required
+        "403":
+          description: Assigned staff permission required
+        "404":
+          description: Ticket or assignee not found
   /tickets/{ticketId}/messages:
     post:
       tags: [Support]
@@ -1679,14 +1825,39 @@ paths:
       responses:
         "201":
           description: Message posted
+        "401":
+          description: Authentication required
+        "403":
+          description: Internal notes restricted to staff
+        "404":
+          description: Ticket not found
   /claims:
     get:
       tags: [Claims]
       operationId: listClaims
       summary: List cargo claims in actor scope
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string }
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
           description: Claims page
+        "401":
+          description: Authentication required
     post:
       tags: [Claims]
       operationId: createClaim
@@ -1694,6 +1865,10 @@ paths:
       responses:
         "201":
           description: Claim submitted
+        "401":
+          description: Authentication required
+        "403":
+          description: Company access required
   /claims/{claimId}:
     get:
       tags: [Claims]
@@ -1707,6 +1882,10 @@ paths:
       responses:
         "200":
           description: Claim detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Claim not found
   /claims/{claimId}/messages:
     post:
       tags: [Claims]
@@ -1720,6 +1899,10 @@ paths:
       responses:
         "201":
           description: Claim message posted
+        "401":
+          description: Authentication required
+        "404":
+          description: Claim not found
   /claims/{claimId}/decision:
     post:
       tags: [Claims]
@@ -1730,11 +1913,22 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Required for action=settle (minimum length 8).
+          schema: { type: string, minLength: 8 }
       responses:
         "200":
           description: Claim decision applied
+        "401":
+          description: Authentication required
+        "403":
+          description: Role permission required
         "409":
           description: Missing policy, self-approval attempted, or invalid workflow state
+        "422":
+          description: Missing Idempotency-Key for settle action or invalid payload
   /loss-policies:
     get:
       tags: [Claims]
@@ -1743,13 +1937,19 @@ paths:
       responses:
         "200":
           description: Active loss policy (or null if unconfigured)
+        "401":
+          description: Authentication required
     post:
       tags: [Claims]
       operationId: createLossPolicy
-      summary: Publish a new active cargo loss-sharing policy version (finance or config admin)
+      summary: Publish a new active cargo loss-sharing policy version (> 0 and <= 100%, finance or config admin)
       responses:
         "201":
           description: New loss policy version activated
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance or config_admin permission required
   /invoice-disputes:
     get:
       tags: [Billing]
@@ -1758,6 +1958,8 @@ paths:
       responses:
         "200":
           description: Invoice disputes page
+        "401":
+          description: Authentication required
     post:
       tags: [Billing]
       operationId: createInvoiceDispute
@@ -1765,6 +1967,12 @@ paths:
       responses:
         "201":
           description: Invoice dispute opened
+        "401":
+          description: Authentication required
+        "403":
+          description: Customer payer access required
+        "409":
+          description: Invoice is in draft or void status
   /invoice-disputes/{disputeId}:
     get:
       tags: [Billing]
@@ -1778,6 +1986,10 @@ paths:
       responses:
         "200":
           description: Invoice dispute detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Dispute not found
   /invoice-disputes/{disputeId}/decision:
     post:
       tags: [Billing]
@@ -1791,6 +2003,12 @@ paths:
       responses:
         "200":
           description: Invoice dispute updated
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance permission required
+        "409":
+          description: Self-approval blocked, invalid state, or credit exceeds remaining invoice total
   /invoices/{invoiceId}/checkout:
     post:
       tags: [Billing]
@@ -1810,8 +2028,12 @@ paths:
           description: Idempotent replay returning existing checkout attempt
         "201":
           description: Payment checkout attempt created with provider session URL
+        "401":
+          description: Authentication required
         "409":
-          description: Invoice not payable, amount exceeds remaining balance, or payment provider not configured
+          description: Invoice not payable, amount exceeds remaining balance, or checkout in progress
+        "422":
+          description: Missing Idempotency-Key or invalid payload
   /invoices/{invoiceId}/payments:
     get:
       tags: [Billing]
@@ -1825,6 +2047,10 @@ paths:
       responses:
         "200":
           description: Invoice payment attempts
+        "401":
+          description: Authentication required
+        "404":
+          description: Invoice not found
   /payments/{paymentId}:
     get:
       tags: [Billing]
@@ -1838,6 +2064,10 @@ paths:
       responses:
         "200":
           description: Authoritative payment attempt detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Payment attempt not found
   /payments/{paymentId}/reconcile:
     post:
       tags: [Billing]
@@ -1851,6 +2081,12 @@ paths:
       responses:
         "200":
           description: Provider payment status reconciled idempotently
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance permission required
+        "404":
+          description: Payment attempt not found
   /refunds:
     get:
       tags: [Billing]
@@ -1861,13 +2097,30 @@ paths:
           in: query
           required: false
           schema: { type: string, format: uuid }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
           description: Refund requests page
+        "400":
+          description: Invalid query parameter
+        "401":
+          description: Authentication required
     post:
       tags: [Billing]
       operationId: createRefundRequest
       summary: Submit a refund request against a captured payment or offline settlement
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
       requestBody:
         required: true
         content:
@@ -1885,10 +2138,16 @@ paths:
                 requestedAmountMinor: { type: integer, minimum: 1, maximum: 500000000 }
                 reason: { type: string, minLength: 5, maxLength: 1500 }
       responses:
+        "200":
+          description: Idempotent replay returning existing refund request
         "201":
           description: Refund request created
+        "401":
+          description: Authentication required
         "409":
           description: Requested amount exceeds remaining refundable balance
+        "422":
+          description: Missing Idempotency-Key or validation failure
   /refunds/{refundId}:
     get:
       tags: [Billing]
@@ -1902,6 +2161,10 @@ paths:
       responses:
         "200":
           description: Refund request detail
+        "401":
+          description: Authentication required
+        "404":
+          description: Refund request not found
   /refunds/{refundId}/decision:
     post:
       tags: [Billing]
@@ -1913,17 +2176,43 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Required for action=approve (minimum length 8).
+          schema: { type: string, minLength: 8 }
       responses:
         "200":
           description: Refund request updated or executed
+        "401":
+          description: Authentication required
+        "403":
+          description: Finance permission required
+        "409":
+          description: Self-approval blocked or invalid workflow transition
+        "422":
+          description: Missing Idempotency-Key for approve action or invalid payload
   /rate-rules:
     get:
       tags: [Admin]
       operationId: listRateRules
       summary: List effective-dated rate rules and versions (config_admin)
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
-          description: Rate rules list
+          description: Paginated rate rules list ({ data, page })
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
     post:
       tags: [Admin]
       operationId: createRateRule
@@ -1931,6 +2220,12 @@ paths:
       responses:
         "201":
           description: Rate rule created
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "409":
+          description: Duplicate rule code or inactive carrier
   /rate-rules/{ruleId}:
     patch:
       tags: [Admin]
@@ -1944,6 +2239,12 @@ paths:
       responses:
         "200":
           description: Rate rule updated
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "404":
+          description: Rate rule not found
   /rate-rules/preview:
     post:
       tags: [Admin]
@@ -1952,14 +2253,31 @@ paths:
       responses:
         "200":
           description: Rate preview calculation
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin or operations role required
   /service-areas:
     get:
       tags: [Admin]
       operationId: listServiceAreas
       summary: List covered service corridors and lead times (config_admin)
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
-          description: Service areas list
+          description: Paginated service areas list ({ data, page })
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
     post:
       tags: [Admin]
       operationId: createServiceArea
@@ -1967,6 +2285,12 @@ paths:
       responses:
         "201":
           description: Service area created
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "409":
+          description: Duplicate corridor code or inactive carrier
   /service-areas/{areaId}:
     patch:
       tags: [Admin]
@@ -1980,14 +2304,33 @@ paths:
       responses:
         "200":
           description: Service area updated
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "404":
+          description: Service area not found
   /notification-templates:
     get:
       tags: [Admin]
       operationId: listNotificationTemplates
       summary: List versioned notification templates (config_admin)
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
-          description: Notification templates list
+          description: Paginated notification templates list ({ data, page })
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
   /notification-templates/{templateId}:
     patch:
       tags: [Admin]
@@ -2001,6 +2344,12 @@ paths:
       responses:
         "200":
           description: Notification template updated
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "404":
+          description: Notification template not found
   /notification-templates/{templateId}/test:
     post:
       tags: [Admin]
@@ -2014,6 +2363,12 @@ paths:
       responses:
         "200":
           description: Test notification dispatched and audited
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "409":
+          description: Template is archived or has no sendable version
   /integrations:
     get:
       tags: [Admin]
@@ -2022,6 +2377,10 @@ paths:
       responses:
         "200":
           description: Integration health list
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
   /integrations/{integrationId}/events:
     get:
       tags: [Admin]
@@ -2035,11 +2394,17 @@ paths:
       responses:
         "200":
           description: Sanitized events list
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "404":
+          description: Integration connection not found
   /integrations/{integrationId}/events/{eventId}/retry:
     post:
       tags: [Admin]
       operationId: retryIntegrationEvent
-      summary: Safely requeue a failed integration outbox event (config_admin)
+      summary: Safely requeue a failed integration outbox or carrier webhook event (config_admin)
       parameters:
         - name: integrationId
           in: path
@@ -2052,6 +2417,12 @@ paths:
       responses:
         "200":
           description: Event requeued for delivery
+        "401":
+          description: Authentication required
+        "403":
+          description: config_admin role required
+        "409":
+          description: Event is not in a retryable failed state
   /reports/operations:
     get:
       tags: [Reports]
@@ -2060,6 +2431,10 @@ paths:
       responses:
         "200":
           description: Operations report
+        "401":
+          description: Authentication required
+        "403":
+          description: operations role required
   /reports/finance:
     get:
       tags: [Reports]
@@ -2068,14 +2443,35 @@ paths:
       responses:
         "200":
           description: Finance report
+        "401":
+          description: Authentication required
+        "403":
+          description: finance role required
   /reports/exports:
     get:
       tags: [Reports]
       operationId: listReportExports
       summary: List generated report export jobs in role scope
+      parameters:
+        - name: reportType
+          in: query
+          required: false
+          schema: { type: string, enum: [operations, finance] }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
       responses:
         "200":
-          description: Report exports list
+          description: Paginated report exports list ({ data, page })
+        "401":
+          description: Authentication required
+        "403":
+          description: operations or finance role required
     post:
       tags: [Reports]
       operationId: createReportExport
@@ -2083,6 +2479,10 @@ paths:
       responses:
         "201":
           description: Report export queued
+        "401":
+          description: Authentication required
+        "403":
+          description: operations or finance role required
   /reports/exports/{exportId}:
     get:
       tags: [Reports]
@@ -2096,6 +2496,12 @@ paths:
       responses:
         "200":
           description: Report export detail
+        "401":
+          description: Authentication required
+        "403":
+          description: Role permission required
+        "404":
+          description: Export job not found
   /reports/exports/{exportId}/download:
     get:
       tags: [Reports]
@@ -2109,6 +2515,12 @@ paths:
       responses:
         "200":
           description: Private CSV download
+        "401":
+          description: Authentication required
+        "403":
+          description: Role permission required
+        "409":
+          description: Export not ready, expired, or checksum mismatch
   /webhooks/carriers/{carrier}:
     post:
       tags: [Webhooks]

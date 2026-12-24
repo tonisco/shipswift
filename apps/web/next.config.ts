@@ -123,6 +123,7 @@ const LEGACY_REDIRECTS = [
   ["/admin-reports.html", "/admin/reports"],
   ["/admin-notification-templates.html", "/admin/notification-templates"],
   ["/admin-integrations.html", "/admin/integrations"],
+  ["/404.html", "/404"],
 ] as const
 
 const NEW_QUERY_REDIRECTS = [
